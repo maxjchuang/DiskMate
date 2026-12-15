@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>local.yuliang.diskwatch</string>
+<key>CFBundleExecutable</key><string>YuLiang</string>
+<key>CFBundleName</key><string>余量</string>
+<key>CFBundleDisplayName</key><string>余量</string>
+<key>CFBundleVersion</key><string>2</string>
+<key>CFBundleShortVersionString</key><string>1.1.0</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>LSMinimumSystemVersion</key><string>14.0</string>
+<key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+<key>LSUIElement</key><true/>
+<key>NSDownloadsFolderUsageDescription</key><string>识别下载目录顶层超过 90 天的安装包，仅在确认后移到废纸篓。</string>
+<key>NSDocumentsFolderUsageDescription</key><string>仅在手动完整统计时计算文稿占用。</string>
+<key>CFBundleIconFile</key><string>YuLiang</string>
+</dict></plist>

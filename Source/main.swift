@@ -1,0 +1,83 @@
+import SwiftUI
+import UserNotifications
+
+final class Delegate:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate {
+    let model=Model()
+    let updates=Updates()
+    var window:NSWindow!
+    var item:NSStatusItem!
+    var timer:Timer?
+    let reading=NSMenuItem()
+    let alertLine=NSMenuItem()
+    func applicationDidFinishLaunching(_ notification:Notification) {
+        if let id=Bundle.main.bundleIdentifier,
+           let other=NSRunningApplication.runningApplications(withBundleIdentifier:id).first(where:{$0.processIdentifier != getpid()}) {
+            if let url=other.bundleURL { NSWorkspace.shared.openApplication(at:url,configuration:.init()) }
+            NSApp.terminate(nil)
+            return
+        }
+        let center=UNUserNotificationCenter.current()
+        center.delegate=self
+        center.requestAuthorization(options:[.alert,.sound]) { _,_ in }
+        item=NSStatusBar.system.statusItem(withLength:NSStatusItem.variableLength)
+        let menu=NSMenu()
+        menu.addItem(reading)
+        menu.addItem(alertLine)
+        menu.addItem(.separator())
+        menu.addItem(withTitle:"打开余量",action:#selector(show),keyEquivalent:"o").target=self
+        menu.addItem(withTitle:"重新体检",action:#selector(rescan),keyEquivalent:"r").target=self
+        menu.addItem(.separator())
+        updates.attach(to:menu)
+        menu.addItem(.separator())
+        menu.addItem(withTitle:"退出余量",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+        item.menu=menu
+        window=NSWindow(contentRect:NSRect(x:0,y:0,width:975,height:740),styleMask:[.titled,.closable,.resizable,.miniaturizable,.fullSizeContentView],backing:.buffered,defer:false)
+        window.isReleasedWhenClosed=false
+        window.title=appTitle
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent=true
+        window.contentView=NSHostingView(rootView:Dashboard(model:model))
+        window.center()
+        window.setFrameAutosaveName("YuLiangMain")
+        model.statusChanged={ [weak self] in self?.refresh() }
+        model.scan()
+        timer=Timer.scheduledTimer(withTimeInterval:60,repeats:true){[weak self] _ in self?.model.tick(); self?.updates.checkIfDue()}
+        timer?.tolerance=4
+        show()
+    }
+    func refresh() {
+        let free=model.disk.map{String(format:"%.1f GB",Double($0.free)/1e9)} ?? "—"
+        let warning=model.warningText
+        item.button?.title=" "+free
+        item.button?.font=NSFont.monospacedDigitSystemFont(ofSize:12,weight:.medium)
+        item.button?.image=NSImage(systemSymbolName:warning == nil ? "externaldrive" : "exclamationmark.triangle.fill",accessibilityDescription:"可用空间")
+        item.button?.imagePosition = .imageLeading
+        item.button?.toolTip=warning ?? "余量 · 磁盘监控中"
+        reading.title="Macintosh HD · "+free+" 可用"
+        alertLine.title=warning ?? "磁盘水位正常"
+    }
+    func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply {
+        if model.cleaning { show(); NSSound.beep(); return .terminateCancel }
+        return .terminateNow
+    }
+    func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool) -> Bool { show(); return true }
+    @objc func show() {
+        NSApp.activate(ignoringOtherApps:true)
+        window.makeKeyAndOrderFront(nil)
+    }
+    @objc func rescan() { show(); model.scan() }
+    func userNotificationCenter(_ center:UNUserNotificationCenter,willPresent notification:UNNotification,withCompletionHandler completionHandler:@escaping (UNNotificationPresentationOptions)->Void) {completionHandler([.banner,.list])}
+    func userNotificationCenter(_ center:UNUserNotificationCenter,didReceive response:UNNotificationResponse,withCompletionHandler completionHandler:@escaping ()->Void) {
+        DispatchQueue.main.async {
+            if response.notification.request.identifier == "release" {
+                NSWorkspace.shared.open(Updates.page)
+            } else { self.show() }
+        }
+        completionHandler()
+    }
+}
+let app=NSApplication.shared
+let delegate=Delegate()
+app.delegate=delegate
+app.setActivationPolicy(.accessory)
+app.run()
