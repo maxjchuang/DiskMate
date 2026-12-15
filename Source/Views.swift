@@ -17,7 +17,7 @@ struct Dashboard:View {
             Divider()
             if showLarge {
                 LargeView(model:model,browser:browser)
-                    .onAppear { if !browser.running && browser.items.isEmpty { browser.start() } }
+                    .onAppear { if !browser.running && browser.items.isEmpty { browser.openLastScan() } }
             } else {
             ScrollView {
                 VStack(spacing:16) {

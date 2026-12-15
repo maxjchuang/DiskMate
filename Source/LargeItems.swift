@@ -8,6 +8,12 @@ func covers(_ parent:String, _ path:String) -> Bool {
     path == parent || path.hasPrefix(parent+"/")
 }
 
+enum Protection:String {
+    case ordinary="普通保护"
+    case sensitive="高风险保护"
+    case system="系统保护"
+}
+
 struct LargeItem:Identifiable {
     let path:String
     let bytes:Int64
@@ -21,61 +27,85 @@ struct LargeItem:Identifiable {
     var short:String {path.hasPrefix(home+"/") ? "~"+path.dropFirst(home.count) : path}
     var target:Target?
     var lock:String?
-    var selectable:Bool {target != nil && lock == nil}
+    var level:Protection = .system
+    fileprivate var granted:Protection?
+    var selectable:Bool {level != .system && granted==level && target != nil && lock==nil}
+    var canUnlock:Bool {level != .system && target != nil && lock==nil}
+    var warning:String {
+        if path.contains("/.codex/worktrees/") || path.hasSuffix("/.codex/worktrees") {
+            return "工作树可能含未提交的改动。移到废纸篓后，Git 仍可能保留工作树登记。"
+        }
+        if path.localizedCaseInsensitiveContains("projects") || path.contains("/.git") {
+            return "项目可能包含未提交的代码、未跟踪文件及本地配置。"
+        }
+        return "可能包含个人资料、聊天记录或应用数据。同步文件的移除还可能影响其他设备。"
+    }
 }
 
-private let commonSources = ["src","source","sources","repos","repositories","code","dev","workspace","workspaces","projects","工程","项目","源码"]
 private let protectedRoots = [
-    "applications","desktop","documents","pictures","movies","music","public","backups","library/cloudstorage",
+    "applications","desktop","documents","pictures","movies","music","public","projects",
     "go","sdk","esp","node_modules","icloud drive","onedrive","dropbox","google drive","doubao",
-    ".ssh",".gnupg",".aws",".config",".local",".codex",".claude",".openclaw",".cursor",".vscode",
-    ".trae",".trae-cn",".docker",".colima",".npm",".pnpm-store",".nvm",".pyenv",".gradle",".m2",
-    ".android",".trash",".git",".gemini",".copilot",".hermes",".kube",".password-store"
+    ".codex",".claude",".openclaw",".cursor",".vscode",".trae",".trae-cn",".docker",".colima",
+    ".npm",".pnpm-store",".nvm",".pyenv",".gradle",".m2",".android",".git",".gemini",".copilot",".hermes"
 ]
-private let protectedNames = [
+private let sensitiveNames = [
     "codex","coco","openai","chatgpt","claude","anthropic","doubao","豆包","wechat","weixin","微信",
     "tencent","larkshell","feishu","飞书","com.electron.lark","telegram","whatsapp","messages","imessage",
     "chat","conversation","session","history","openclaw","cursor","trae","copilot","gemini","deepseek",
-    "backup","备份","keychain","credential","password","wallet","secret","token","mobile documents","icloud",
-    "onedrive","dropbox","google drive","cloudstorage","photoslibrary","private key","keyrings"
+    "mobile documents","icloud","onedrive","dropbox","google drive","cloudstorage","photoslibrary"
+]
+private let restrictedAreas = [
+    ".trash",".ssh",".gnupg",".aws",".kube",".password-store","library/keychains",
+    "library/application support/yuliang","library/preferences","library/launchagents",
+    "library/developer/coresimulator","library/pnpm/store",".pnpm-store",".npm/_npx",".npm/_cacache",
+    "library/caches/go-build","library/caches/pip","library/caches/homebrew","library/caches/pnpm",
+    "library/caches/yarn",".cache/uv",".cache/pnpm",".cache/node"
 ]
 private let modelFolder="library/application support/google/chrome/optguideondevicemodel"
 
-// This rule also runs immediately before trashing. An ancestor may itself be
-// protected even when a leaf appears to be an ordinary archive or video.
-func manualBlock(_ path:String, directory:Bool) -> String? {
-    guard let base=actionRoot(path) else {return "系统或其他账户"}
-    let rel=String(path.dropFirst(base.count+1)).lowercased()
-    let parts=rel.split(separator:"/").map(String.init)
-    guard let root=parts.first, !parts.contains(".."), !parts.contains(".") else {return "路径异常"}
-    if protectedRoots.contains(where:{covers($0,rel)}) || parts.contains(where:{ commonSources.contains($0) }) {
-        return "受保护目录"
+private func currentDate(_ info:stat) -> Date {
+    Date(timeIntervalSince1970:Double(info.st_mtimespec.tv_sec)+Double(info.st_mtimespec.tv_nsec)/1e9)
+}
+
+// Only the manual Trash route can receive a per-item grant. Managed cleaners
+// retain their own catalog validation and cannot consume a manual override.
+private func manualPolicy(_ item:LargeItem) -> (Protection,String?) {
+    let path=item.path
+    if covers("/System/Volumes/VM",path) {return (.system,"系统虚拟内存")}
+    guard let base=actionRoot(path) else {return (.system,"系统或其他账户")}
+    let relative=String(path.dropFirst(base.count+1)).lowercased()
+    let parts=relative.split(separator:"/").map(String.init)
+    guard let root=parts.first, !parts.contains("."), !parts.contains(".."),
+          !parts.contains(where:{$0.hasSuffix(".app") || $0.hasSuffix(".kext") || $0.hasSuffix(".systemextension")})
+    else {return (.system,"应用本体或路径异常")}
+    if ["library","library/application support","library/containers","library/group containers",
+        "library/caches","library/logs","applications"].contains(relative) {
+        return (.system,"系统管理目录")
     }
-    if parts.contains(where:{ part in protectedNames.contains(where:{part.contains($0)}) }) {
-        return "个人资料或备份"
+    if restrictedAreas.contains(where:{covers($0,relative) || covers(relative,$0)}) {
+        return (.system,"凭据或专用工具管理")
     }
-    if root == "downloads" {
-        guard !directory, matches(parts.last ?? "",#"^.+\.(dmg|pkg|mpkg|xip)$"#),installerSignature(path) else {
-            return "下载文件受保护"
-        }
+    guard pathAllowed(path,allowProject:true),let st=metadata(path),
+          st.st_mode & S_IFMT == (item.directory ? S_IFDIR:S_IFREG),
+          item.directory || st.st_nlink==1 else {return (.system,"链接或权限限制")}
+    let sensitive = protectedRoots.contains(where:{covers($0,relative)}) ||
+        parts.contains(where:{part in sensitiveNames.contains(where:{part.contains($0)})}) ||
+        parts.contains(where:{["src","source","sources","repos","repositories","code","dev","workspace","workspaces","projects","工程","项目","源码"].contains($0)})
+    if sensitive || !pathAllowed(path) {return (.sensitive,nil)}
+    if item.directory && (relative=="downloads" || relative=="backups" ||
+        [".git",".hg",".svn","package.json","go.mod","Cargo.toml","Package.swift","pyproject.toml"].contains(where:{
+            metadata(path+"/"+$0) != nil
+        })) {return (.sensitive,nil)}
+    let cache = relative.hasPrefix("library/caches/") || relative.hasPrefix(".cache/") ||
+        relative.hasPrefix("library/logs/") || relative==modelFolder
+    let backup = root=="backups" || parts.last?.hasSuffix(".bak")==true || parts.last?.hasSuffix(".old")==true
+    if (root=="library" || root.hasPrefix(".")) && !cache && !backup {return (.sensitive,nil)}
+    if !item.directory && privateEntryName(item.name) != 0 && root != "downloads" && !cache && !backup {
+        return (.sensitive,nil)
     }
-    if root=="library" && rel != modelFolder {
-        let caches=["cache","code cache","gpucache","cacheddata","caches","logs","temp","tmp","cachedextensionvsixs"]
-        let disposable=rel.hasPrefix("library/application support/") && parts.count>=4 &&
-            parts.dropFirst(3).contains(where:{caches.contains($0)}) &&
-            !["google","firefox","bravesoftware","microsoft edge","arc","safari","opera","vivaldi"].contains(parts[2])
-        guard disposable || rel.hasPrefix("library/caches/") || rel.hasPrefix("library/logs/") else { return "应用资料或系统管理" }
-    }
-    if root.hasPrefix(".") && root != ".cache" && root != ".tmp" && base==home { return "工具配置或私有数据" }
-    if ["library/caches/google/chrome","library/caches/go-build","library/caches/pip","library/caches/pnpm",
-        "library/caches/homebrew","library/caches/yarn",".cache/uv",".cache/pnpm",".cache/node"].contains(where:{
-            covers($0,rel) || covers(rel,$0)
-        }) { return "由应用或包管理器处理" }
-    if parts.dropFirst(root == "downloads" ? 1 : 0).contains(where:{privateEntryName($0) != 0 || $0.hasSuffix(".app")}) { return "源码或个人文件" }
-    if !pathAllowed(path) {return "源码、链接或权限限制"}
-    guard let s=metadata(path),s.st_mode & S_IFMT == (directory ? S_IFDIR:S_IFREG),
-          directory || s.st_nlink==1 else {return "共享文件或类型异常"}
-    return nil
+    if item.protectedContents && !backup && root != "downloads" && !cache {return (.sensitive,nil)}
+    if parts.contains(where:{[".git",".svn",".hg",".jj","node_modules"].contains($0)}) {return (.sensitive,nil)}
+    return (.ordinary,nil)
 }
 
 private final class ScanJob {
@@ -125,43 +155,68 @@ private final class ScanJob {
     }
 }
 
-private func classify(_ entry:LargeItem, managed:[String:Target], usage:Usage) -> LargeItem {
+func classify(_ entry:LargeItem, managed:[String:Target], usage:Usage) -> LargeItem {
     var row=entry
+    row.granted=nil
+    row.target=nil
+    row.lock=nil
+    row.level = .system
     if row.incomplete {row.lock="读取不完整";return row}
-    if covers("/System/Volumes/VM",row.path) {row.lock="系统虚拟内存";return row}
     if let known=managed[row.path],known.action != .view {
         guard pathAllowed(row.path) else {row.lock="路径或权限异常";return row}
         row.target=known
-        row.lock=usage.lock(known)
-        return row
+        row.level = known.action == .simulator ? .sensitive : .ordinary
+    } else {
+        let (level,reason)=manualPolicy(row)
+        row.level=level
+        row.lock=reason
+        guard level != .system else {return row}
+        let owner=row.path.lowercased().hasSuffix(modelFolder) ? chromeID : ""
+        row.target=Target(name:row.name,hint:"手动选择",path:row.path,action:.manual,
+                          icon:row.directory ? "folder":"doc",owner:owner,slow:false)
     }
-    if let blocked=manualBlock(row.path,directory:row.directory) { row.lock=blocked;return row }
-    if row.protectedContents {row.lock="包含受保护内容";return row}
-    let owner=row.path.lowercased().hasSuffix(modelFolder) ? chromeID : ""
-    let target=Target(name:row.name,hint:"手动选择",path:row.path,action:.manual,
-                      icon:row.directory ? "folder":"doc",owner:owner,slow:false)
-    row.target=target
-    row.lock=usage.lock(target)
+    if let target=row.target,let reason=usage.lock(target) {
+        row.level = .system
+        row.lock=reason
+    }
     return row
 }
 
+private func checkIdentity(_ item:LargeItem) throws {
+    guard let info=metadata(item.path),info.st_ino==item.inode,currentDate(info)==item.modified,
+          info.st_mode & S_IFMT == (item.directory ? S_IFDIR:S_IFREG),
+          pathAllowed(item.path,allowProject:item.target?.action == .manual) else {
+        throw Problem("路径、文件或权限已变化，请重新扫描")
+    }
+}
+
 func processLarge(_ item:LargeItem) throws -> String {
-    guard item.selectable,let t=item.target,t.path==item.path,let st=metadata(item.path),st.st_ino==item.inode else {
-        throw Problem("文件已变化或受到保护")
+    guard item.selectable, !item.incomplete,let t=item.target,t.path==item.path else {
+        throw Problem("此项尚未解锁或无法完整读取")
     }
-    if t.action == .manual,let reason=manualBlock(item.path,directory:item.directory) {
-        throw Problem(reason)
+    try checkIdentity(item)
+    if t.action != .manual {
+        let current=readTarget(t)
+        guard !current.partial,current.lock==nil,current.inode==item.inode,current.modified==item.modified,
+              current.size>0, current.size==item.bytes || (t.action == .npx && current.size<=item.bytes) else {
+            throw Problem(current.lock ?? "扫描后内容已变化，请重新扫描")
+        }
+        return try execute(t,expected:current)
     }
-    let current=readTarget(t)
-    guard !current.partial,current.lock==nil,current.inode==item.inode,current.modified==item.modified,
-          current.size>0, current.size==item.bytes || (t.action == .npx && current.size<=item.bytes) else {
-        throw Problem(current.lock ?? "扫描后内容已变化，请重新扫描")
-    }
-    if t.action != .manual {return try execute(t,expected:current)}
+    let (level,reason)=manualPolicy(item)
+    guard level != .system,item.granted==level else {throw Problem(reason ?? "保护级别已变化，请重新扫描")}
     if let reason=Usage().lock(t) {throw Problem(reason)}
-    if let reason=manualBlock(item.path,directory:item.directory) {throw Problem(reason)}
-    guard !catalog().contains(where:{$0.action != .view && (covers($0.path,item.path) || covers(item.path,$0.path))}),
-          metadata(item.path)?.st_ino==item.inode else {throw Problem("目录已变化或应使用专用清理方法")}
+    let measured=measureTree(item.path,level == .ordinary ? 5:0)
+    guard measured.incomplete==0,measured.bytes>0,measured.bytes==item.bytes else {
+        throw Problem("大小或访问权限已变化，请重新扫描")
+    }
+    let fresh=classify(LargeItem(path:item.path,bytes:item.bytes,directory:item.directory,incomplete:false,
+                                 protectedContents:item.protectedContents || measured.protectedTree != 0,inode:item.inode,modified:item.modified),
+                       managed:Dictionary(uniqueKeysWithValues:catalog().map{($0.path,$0)}),usage:Usage())
+    guard fresh.canUnlock, fresh.level==level, fresh.target==t else {
+        throw Problem(fresh.lock ?? "清理方式或保护级别已变化，请重新扫描")
+    }
+    try checkIdentity(item)
     try fm.trashItem(at:URL(fileURLWithPath:item.path),resultingItemURL:nil)
     return "已移入废纸篓"
 }
@@ -181,10 +236,93 @@ final class LargeBrowser:ObservableObject {
     private var seen=Set<String>()
     private var started=Date()
     private let storage=fm.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("YuLiang/Large.json")
-    var chosen:[LargeItem] {items.filter{selected.contains($0.path)}}
+    @Published private(set) var unlocking:String?
+    @Published var message:String?
+    private var unlockID=UUID()
+    var hasGrants:Bool {items.contains{$0.selectable}}
+    var chosen:[LargeItem] {items.filter{$0.selectable && selected.contains($0.path)}}
     var nominal:Int64 {chosen.reduce(0){$0+$1.bytes}}
+    func refreshUsage() {
+        guard unlocking==nil else {return}
+        let token=UUID()
+        unlockID=token
+        unlocking="refresh"
+        let snapshot=items
+        DispatchQueue.global(qos:.userInitiated).async {
+            let active=Usage()
+            let changes=snapshot.compactMap { row -> (String,Protection,String?)? in
+                guard let target=row.target,row.lock != "缺少匹配的 pnpm" else {return nil}
+                let reason=active.lock(target)
+                if let reason {return (row.id,.system,reason)}
+                if target.action == .manual {
+                    let (level,why)=manualPolicy(row)
+                    return (row.id,level,why)
+                }
+                return (row.id,target.action == .simulator ? .sensitive:.ordinary,nil)
+            }
+            let lookup=Dictionary(uniqueKeysWithValues:changes.map{($0.0,($0.1,$0.2))})
+            DispatchQueue.main.async {
+                guard self.unlockID==token else {return}
+                self.unlocking=nil
+                self.usage=active
+                self.items=self.items.map { item in
+                    guard let (level,reason)=lookup[item.id] else {return item}
+                    var row=item
+                    if row.level != level || reason != nil {row.granted=nil}
+                    row.level=level
+                    row.lock=reason
+                    return row
+                }
+                self.selected=Set(self.chosen.map(\.id))
+                if let old=self.details {self.details=self.items.first{$0.id==old.id}}
+            }
+        }
+    }
+
+    func relock(_ path:String?=nil) {
+        unlockID=UUID()
+        unlocking=nil
+        if let path {selected.remove(path)} else {selected=[]}
+        items=items.map { item in
+            var row=item
+            if path==nil || path==item.path {row.granted=nil}
+            return row
+        }
+        if let active=details {details=items.first{$0.path==active.path}}
+    }
+    func unlock(_ row:LargeItem, confirmed:Bool=false) {
+        guard unlocking==nil, row.canUnlock, row.level == .ordinary || confirmed,
+              let target=row.target, !row.selectable else {return}
+        let token=UUID()
+        unlockID=token
+        unlocking=row.path
+        DispatchQueue.global(qos:.userInitiated).async {
+            var problem:String?
+            do {
+                try checkIdentity(row)
+                if let reason=Usage().lock(target) {throw Problem(reason)}
+                if target.action == .manual {
+                    let (level,reason)=manualPolicy(row)
+                    if level != row.level {throw Problem(reason ?? "保护级别发生变化，请重新扫描")}
+                }
+            } catch {problem=error.localizedDescription}
+            let error=problem
+            DispatchQueue.main.async {
+                guard self.unlockID==token else {return}
+                self.unlocking=nil
+                guard let i=self.items.firstIndex(where:{$0.path==row.path && $0.inode==row.inode}),
+                      self.items[i].level==row.level,self.items[i].canUnlock else {return}
+                if let error {
+                    self.message=error
+                    self.items[i].lock=error
+                    self.items[i].level = .system
+                } else {self.items[i].granted=row.level}
+                if self.details?.path==row.path {self.details=self.items[i]}
+            }
+        }
+    }
     func toggle(_ item:LargeItem) {
-        guard item.selectable else {return}
+        guard items.contains(where:{$0.path==item.path && $0.inode==item.inode && $0.selectable}) else {return}
         if selected.remove(item.path) != nil {return}
         selected=selected.filter{!covers(item.path,$0) && !covers($0,item.path)}
         selected.insert(item.path)
@@ -196,8 +334,52 @@ final class LargeBrowser:ObservableObject {
         running=false
         status="扫描已停止 · 保留当前 \(items.count) 项"
     }
+    // Reopen the last complete inventory with all grants cleared. Identity and
+    // occupancy are sampled again, and the selected tree is measured before use.
+    func openLastScan() {
+        guard !running,items.isEmpty else {return}
+        guard let data=try? Data(contentsOf:storage),
+              let sizes=try? JSONDecoder().decode([String:Int64].self,from:data),!sizes.isEmpty else {
+            start()
+            return
+        }
+        let task=ScanJob()
+        job=task
+        running=true
+        status="正在核对上次扫描的路径和占用…"
+        let stamp=metadata(storage.path).map{currentDate($0).formatted(date:.abbreviated,time:.shortened)} ?? ""
+        DispatchQueue.global(qos:.userInitiated).async {
+            let targets=Dictionary(uniqueKeysWithValues:catalog().map{($0.path,$0)})
+            let active=Usage()
+            var restored=[LargeItem]()
+            for (path,size) in sizes {
+                guard path.hasPrefix("/"),size>=minimumBytes,!path.contains("\0"),
+                      let st=metadata(path), [S_IFDIR,S_IFREG].contains(st.st_mode & S_IFMT) else {continue}
+                let directory=st.st_mode & S_IFMT == S_IFDIR
+                let record=LargeItem(path:path,bytes:directory ? size:st.st_blocks*512,directory:directory,
+                                     incomplete:false,protectedContents:directory || privateEntryName((path as NSString).lastPathComponent) != 0,
+                                     inode:st.st_ino,modified:currentDate(st))
+                var row=classify(record,managed:targets,usage:active)
+                if let t=row.target,case .pnpm(let version)=t.action,(try? pnpmCommand(t,version))==nil {
+                    row.level = .system
+                    row.lock="缺少匹配的 pnpm"
+                }
+                restored.append(row)
+            }
+            let sorted=restored.sorted{$0.bytes==$1.bytes ? $0.path<$1.path : $0.bytes>$1.bytes}
+            DispatchQueue.main.async {
+                guard self.job===task else {return}
+                self.job=nil
+                self.running=false
+                self.items=sorted
+                self.previous=sizes
+                self.status="上次扫描 · "+stamp
+            }
+        }
+    }
     func start() {
         if running {return}
+        relock()
         let task=ScanJob()
         job=task
         started=Date()
@@ -249,7 +431,7 @@ final class LargeBrowser:ObservableObject {
         if !rows.isEmpty {
             let new=rows.filter{seen.insert($0.id).inserted}.map{entry in
                 var row=classify(entry,managed:plan,usage:usage)
-                if incompatible.contains(entry.path) {row.lock="缺少匹配的 pnpm"}
+                if incompatible.contains(entry.path) {row.level = .system;row.lock="缺少匹配的 pnpm"}
                 return row
             }
             items=(items+new).sorted{$0.bytes==$1.bytes ? $0.path<$1.path : $0.bytes>$1.bytes}
@@ -269,10 +451,11 @@ final class LargeBrowser:ObservableObject {
         }
     }
     func clean(using model:Model) {
-        guard !model.cleaning,!chosen.isEmpty else {return}
+        guard !model.cleaning,unlocking==nil,!chosen.isEmpty else {return}
         let batch=chosen
         let total=nominal
         if running {stop()}
+        relock()
         model.cleaning=true
         details=nil
         status="正在复核与处理…"
@@ -282,17 +465,19 @@ final class LargeBrowser:ObservableObject {
                 return
             }
             var notes=[String]()
+            var completed=Set<String>()
             for item in batch {
-                do { notes.append(item.name+" · "+(try processLarge(item))) }
+                do { notes.append(item.name+" · "+(try processLarge(item))); completed.insert(item.path) }
                 catch {notes.append(item.name+" · "+error.localizedDescription)}
             }
+            let done=completed
             let result=Report(before:before.free,after:Disk.read()?.free,nominal:total,notes:notes)
             DispatchQueue.main.async {
                 model.cleaning=false
                 model.report=result
                 model.tick()
                 self.selected=[]
-                self.items.removeAll{row in batch.contains{covers($0.path,row.path) || covers(row.path,$0.path)}}
+                self.items.removeAll{row in done.contains{covers($0,row.path) || covers(row.path,$0)}}
                 self.status="已处理选择 · 请重新扫描以刷新受影响的目录"
                 model.scan()
             }

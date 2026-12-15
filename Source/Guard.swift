@@ -41,7 +41,7 @@ func actionRoot(_ path:String) -> String? {
     return temporaryRoots.first{path.hasPrefix($0+"/")}
 }
 struct Usage {
-    var paths:[String]=[]
+    private var occupied=Set<String>()
     var bundles:Set<String>=[]
     var valid=false
     init() {
@@ -53,7 +53,11 @@ struct Usage {
                 .replacingOccurrences(of:"/System/Volumes/Data/",with:"/",options:.anchored)
                 .replacingOccurrences(of:"/var/",with:"/private/var/",options:.anchored)
                 .replacingOccurrences(of:"/tmp/",with:"/private/tmp/",options:.anchored)
-            if actionRoot(path) != nil { paths.append(path) }
+            guard let base=actionRoot(path) else {continue}
+            var current=path
+            while current.count>base.count && occupied.insert(current.lowercased()).inserted {
+                current=(current as NSString).deletingLastPathComponent
+            }
         }
         valid = result.text.contains("\0n/")
     }
@@ -61,8 +65,7 @@ struct Usage {
         if t.action == .view { return nil }
         if !valid { return "无法确认文件占用" }
         if bundles.contains(t.owner) { return "请先退出相关应用" }
-        let prefix=t.path+"/"
-        if paths.contains(where:{ $0 == t.path || $0.hasPrefix(prefix) }) { return "文件正在使用" }
+        if occupied.contains(t.path.lowercased()) { return "文件正在使用" }
         if (t.action == .installer || t.action == .manual) && t.path.lowercased().hasSuffix(".dmg") {
             let mounts=run(["/usr/bin/hdiutil","info","-plist"])
             guard mounts.ok, let data=try? PropertyListSerialization.propertyList(from:Data(mounts.text.utf8),format:nil) as? [String:Any],
@@ -83,10 +86,11 @@ struct Reading {
     var keys:[String]=[]
     var modified:Date?
 }
-func pathAllowed(_ path:String) -> Bool {
+func pathAllowed(_ path:String, allowProject:Bool=false) -> Bool {
     guard let base=actionRoot(path), !path.contains("\0"),
           URL(fileURLWithPath:path).resolvingSymlinksInPath().path == path,
           let st=metadata(path),st.st_uid==getuid(),st.st_dev==metadata(home)?.st_dev else { return false }
+    if allowProject {return true}
     var dir=(path as NSString).deletingLastPathComponent
     while dir != base && dir.hasPrefix(base+"/") {
         for flag in [".git",".hg",".svn",".jj",".gitmodules","Package.swift","go.mod","Cargo.toml","pyproject.toml","package.json",".xcodeproj","CMakeLists.txt","Makefile","pom.xml","go.work","build.gradle","Gemfile",".idea","requirements.txt","composer.json"] {
