@@ -23,3 +23,15 @@ enum { InspectWorkspace = 6 };
 typedef void (*RegistryHit)(void *context, const char *path);
 int scanStopped(ScanToken *token);
 int searchGitRegistries(const char *volume, ScanToken *token, void *context, RegistryHit hit);
+
+typedef struct {
+    int64_t bytes;
+    int64_t exclusive;
+    int64_t unknown;
+    int64_t errors;
+    int64_t largestBytes;
+} CheckoutSize;
+#ifdef __cplusplus
+extern "C"
+#endif
+CheckoutSize checkoutSize(const char *path, char *name, int capacity);

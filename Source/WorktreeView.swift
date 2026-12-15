@@ -8,12 +8,18 @@ struct WorktreeView:View {
     @State private var confirmBatch=false
     @State private var log=false
     @State private var query=""
+    @State private var detail:TreeRow?
+    @State private var byPrivate=false
     @State private var onlyReady=false
     private var visible:[TreeRow] {
         trees.rows.filter { row in
             (!onlyReady || row.ready) && (query.isEmpty || row.path.localizedCaseInsensitiveContains(query) ||
                 (row.checkout?.source ?? "").localizedCaseInsensitiveContains(query) ||
                 (row.checkout?.repository ?? "").localizedCaseInsensitiveContains(query))
+        }.sorted { a,b in
+            let left=byPrivate ? trees.sizes[a.path]?.exclusive:trees.sizes[a.path]?.bytes
+            let right=byPrivate ? trees.sizes[b.path]?.exclusive:trees.sizes[b.path]?.bytes
+            return left==right ? a.path<b.path : (left ?? -1) > (right ?? -1)
         }
     }
 
@@ -23,16 +29,16 @@ struct WorktreeView:View {
                 Toggle("每天自动清理",isOn:Binding(get:{trees.enabled},set:{value in
                     if value {confirmAuto=true} else {trees.setAutomatic(false,model:model)}
                 })).toggleStyle(.switch).tint(teal)
-                    .disabled(trees.busy || model.cleaning)
+                    .disabled(trees.busy || model.cleaning || !trees.measuring.isEmpty)
                 Text(trees.enabled ? "下次检查 "+trees.nextRun.formatted(date:.abbreviated,time:.shortened) : "仅处理已合入、无改动且空闲的工作树")
                     .font(.callout).foregroundStyle(dim)
                 Spacer()
-                Button("核查设置"){setup=true}.disabled(trees.busy || model.cleaning)
+                Button("核查设置"){setup=true}.disabled(trees.busy || model.cleaning || !trees.measuring.isEmpty)
                 Button("清理记录"){log=true}
                 if trees.scanning {
                     Button("停止检查"){trees.stopScan()}
                 } else {
-                    Button("重新检查"){trees.scan(model)}.disabled(trees.busy || model.cleaning)
+                    Button("重新检查"){trees.scan(model)}.disabled(trees.busy || model.cleaning || !trees.measuring.isEmpty)
                 }
             }.padding(.horizontal,22).padding(.vertical,14)
             Divider()
@@ -40,10 +46,30 @@ struct WorktreeView:View {
                 Label(trees.scanning ? "正在搜索全部本地磁盘":trees.coverage,systemImage:"externaldrive")
                     .font(.callout).foregroundStyle(dim).lineLimit(1)
                 Spacer()
+                Picker("排序",selection:$byPrivate) {
+                    Text("目录占用 ↓").tag(false)
+                    Text("独占空间 ↓").tag(true)
+                }.labelsHidden().frame(width:130)
                 Toggle("仅可清理",isOn:$onlyReady)
                 TextField("搜索仓库、分支或路径",text:$query).textFieldStyle(.roundedBorder).frame(width:208)
             }.padding(.horizontal,22).padding(.vertical,10)
             Divider()
+            if !visible.isEmpty {
+                HStack(spacing:10) {
+                    Text("目录占用 "+trees.selectedSize(visible)).fontWeight(.medium)
+                    Text("独占空间 "+trees.selectedSize(visible,exclusive:true)).foregroundStyle(teal)
+                    Spacer()
+                    if !trees.measuring.isEmpty {
+                        ProgressView().controlSize(.small)
+                        Text("还有 \(trees.measuring.count) 项在测量").foregroundStyle(dim)
+                    } else {
+                        Text("独占空间是单独移除时的释放参考").foregroundStyle(dim)
+                        Button("重新测量"){for row in visible {trees.measure(row.path)}}
+                            .disabled(trees.busy || model.cleaning)
+                    }
+                }.font(.callout).padding(.horizontal,22).padding(.vertical,9)
+                Divider()
+            }
             if visible.isEmpty {
                 VStack(spacing:12) {
                     if trees.busy {ProgressView().controlSize(.small)}
@@ -69,10 +95,11 @@ struct WorktreeView:View {
                     .buttonStyle(.plain).foregroundStyle(teal).disabled(trees.busy || !visible.contains{$0.ready})
                 Button("复核清理 · \(trees.selected.count)"){confirmBatch=true}
                     .controlSize(.large).buttonStyle(.borderedProminent).tint(teal)
-                    .disabled(trees.busy || trees.selected.isEmpty || model.cleaning)
+                    .disabled(trees.busy || trees.selected.isEmpty || model.cleaning || trees.chosen.contains{trees.measuring.contains($0.path)})
             }.padding(18).background(paper)
         }
         .onAppear {if !trees.inspected && !trees.busy {trees.scan(model)}}
+        .sheet(item:$detail) {row in impactSheet(row)}
         .sheet(isPresented:$setup) { TreeSetup(trees:trees,model:model) }
         .sheet(isPresented:$confirmAuto) { confirmation(auto:true) }
         .sheet(isPresented:$confirmBatch) { confirmation(auto:false) }
@@ -102,22 +129,83 @@ struct WorktreeView:View {
                     if value {trees.selected.insert(row.path)} else {trees.selected.remove(row.path)}
                 })).toggleStyle(.checkbox).labelsHidden().disabled(trees.busy || model.cleaning)
             } else {Image(systemName:"lock.fill").foregroundStyle(dim).frame(width:16)}
-            VStack(alignment:.leading,spacing:5) {
-                Text(row.label).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                Text(row.checkout.map{($0.branch ?? "游离 · "+$0.source)+"  ·  "+row.short} ?? row.short)
-                    .lineLimit(1).truncationMode(.middle).font(.caption).foregroundStyle(dim)
-            }.help(row.path)
-            Spacer(minLength:6)
-            if let proof=row.proof {
-                if let url=proof.url {Link(proof.label,destination:url)}
-                else {Text(proof.label).font(.callout).foregroundStyle(teal)}
-            }
-            Text(row.reason ?? "可清理").foregroundStyle(row.ready ? teal:dim).font(.callout)
-                .lineLimit(2).frame(width:235,alignment:.trailing)
+            Button {detail=row} label:{
+                HStack(spacing:10) {
+                    VStack(alignment:.leading,spacing:5) {
+                        Text(row.label).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+                        Text(row.impact.consequence).font(.callout).foregroundStyle(dim).lineLimit(2)
+                    }.frame(maxWidth:.infinity,alignment:.leading)
+                    VStack(alignment:.trailing,spacing:5) {
+                        Text(row.reason ?? "可清理").foregroundStyle(row.ready ? teal:dim).lineLimit(2)
+                        Text(row.proof?.label ?? (row.impact.branch == nil ? "游离提交" : "本地分支"))
+                            .font(.caption).foregroundStyle(dim)
+                    }.frame(width:183,alignment:.trailing)
+                    VStack(alignment:.trailing,spacing:5) {
+                        Text(trees.sizeLabel(row.path)).fontWeight(.semibold)
+                        Text("独占 "+(trees.sizes[row.path]?.exclusiveLabel ?? "—")).font(.caption).foregroundStyle(teal)
+                    }.monospacedDigit().frame(width:124,alignment:.trailing)
+                    Image(systemName:"chevron.right").foregroundStyle(.tertiary)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).help(row.path)
             Button { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:row.path)]) } label:{
                 Image(systemName:"folder")
             }.buttonStyle(.plain).help("在访达中显示")
         }
+    }
+
+    private func impactSheet(_ row:TreeRow) -> some View {
+        let impact=row.impact
+        return VStack(alignment:.leading,spacing:14) {
+            Text(row.label).font(.title3.bold()).textSelection(.enabled)
+            ScrollView {
+                VStack(alignment:.leading,spacing:12) {
+                    Text(row.path).font(.callout.monospaced()).textSelection(.enabled)
+                    LabeledContent("分支",value:impact.branch ?? (impact.head.isEmpty ? "未核实":"游离 HEAD"))
+                    if !impact.head.isEmpty {Text(impact.head).font(.caption.monospaced()).textSelection(.enabled)}
+                    if let proof=row.proof {
+                        if let url=proof.url {Link(proof.label,destination:url)}
+                        else {Text(proof.label)}
+                    }
+                    Divider()
+                    if let size=trees.sizes[row.path] {
+                        LabeledContent("目录占用",value:size.allocatedLabel)
+                        LabeledContent("独占空间",value:size.exclusiveLabel)
+                        if let folder=size.largest,let bytes=size.largestBytes {
+                            LabeledContent("最大一级子目录",value:folder+"   "+amount(bytes))
+                        }
+                        Text("测量于 "+size.measured.formatted(date:.abbreviated,time:.standard)).font(.caption).foregroundStyle(dim)
+                        Text("目录占用包含共享块。独占空间剔除目录外硬链接和 APFS 共享块，最终以实际磁盘净变化为准。")
+                            .font(.callout).foregroundStyle(dim)
+                    }
+                    if trees.unreadable.contains(row.path) {Text("本次测量未完成，已有数字来自上次测量。").foregroundStyle(amber)}
+                    Divider()
+                    Label(row.reason ?? "符合清理条件",systemImage:row.ready ? "checkmark.circle":"lock")
+                        .fontWeight(.medium).foregroundStyle(row.ready ? teal:amber)
+                    Text(impact.consequence)
+                    if impact.complete {
+                        Text("已跟踪改动 \(impact.tracked) 项，未跟踪文件 \(impact.untracked) 项")
+                        if !impact.examples.isEmpty {
+                            Text("本地改动示例").fontWeight(.medium)
+                            Text(impact.examples.joined(separator:"\n")).font(.caption.monospaced()).textSelection(.enabled)
+                        }
+                        if !impact.ignored.isEmpty {
+                            Text("忽略项示例").fontWeight(.medium)
+                            Text(impact.ignored.joined(separator:"\n")).font(.caption.monospaced()).textSelection(.enabled)
+                        }
+                    }
+                    Text(impact.branch == nil ? "若移除，检出目录会消失。没有其他引用的游离提交可能被 Git 回收。" :
+                         "若通过清理，Git 会移除整个目录，并尝试删除上方本地分支。远程分支保留。")
+                    Text("操作不经过废纸篓。").foregroundStyle(amber)
+                }.frame(maxWidth:.infinity,alignment:.leading)
+            }
+            HStack {
+                Button("在访达中显示"){NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:row.path)])}
+                Button(trees.measuring.contains(row.path) ? "测量中…":"重新测量"){trees.measure(row.path)}
+                    .disabled(trees.busy || model.cleaning || trees.measuring.contains(row.path))
+                Spacer()
+                Button("完成"){detail=nil}.keyboardShortcut(.cancelAction)
+            }
+        }.padding(24).frame(width:555,height:565)
     }
 
     private func confirmation(auto:Bool) -> some View {
@@ -126,13 +214,18 @@ struct WorktreeView:View {
             if auto {
                 Text("开启后立即检查一次。此后余量在后台运行时，每隔 24 小时自动发现本地可写磁盘上的工作树，包括新仓库与已挂载的外接磁盘。")
             }
+            if !auto {
+                Text("目录占用 "+trees.selectedSize(trees.chosen)+"，独占空间 "+trees.selectedSize(trees.chosen,exclusive:true))
+            }
             ScrollView {
                 VStack(alignment:.leading,spacing:12) {
                     if auto {
                         Text("仅处理当前账户拥有且经 Git 登记的链接工作树。已合入、无改动且空闲的工作树会直接移除。")
                     } else {
                         ForEach(trees.chosen) {row in
+                            Text(row.label+"   "+trees.sizeLabel(row.path)).fontWeight(.semibold)
                             Text(row.path).textSelection(.enabled)
+                            Text(row.impact.consequence).font(.callout)
                             Text((row.proof?.label ?? "Git")+" · "+(row.checkout?.branch ?? "游离工作树")).foregroundStyle(dim)
                             Divider()
                         }

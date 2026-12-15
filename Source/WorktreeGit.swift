@@ -28,6 +28,7 @@ struct MergeProof: Equatable {
 
 struct TreeRow: Identifiable {
     let path: String
+    var impact=TreeImpact()
     var checkout: Checkout?
     var proof: MergeProof?
     var reason: String?
@@ -95,7 +96,7 @@ struct TreeInspector {
         }
     }
 
-    private func git(_ path:String,_ arguments:[String], mutation:Bool=false) throws -> String {
+    func git(_ path:String,_ arguments:[String], mutation:Bool=false) throws -> String {
         let options=["/usr/bin/git","--no-optional-locks","--no-replace-objects","-c","core.fsmonitor=false","-c","core.hooksPath=/dev/null","-C",path]
         let result=run(options+arguments,env:["GIT_TERMINAL_PROMPT":"0","GIT_NO_LAZY_FETCH":"1","GIT_CONFIG_NOSYSTEM":"1"],timeout:mutation ? 3600:60)
         guard result.ok else {throw Problem(mutation ? "Git 拒绝操作，请重新核查" : "Git 无法核实状态")}
@@ -277,33 +278,31 @@ struct TreeInspector {
         else {throw Problem("目标分支本地记录不足，请先同步仓库")}
     }
 
-    func checkFiles(_ tree:Checkout, usage:Usage) throws {
-        let path=tree.path
-        if !usage.valid || usage.contains(path) || usage.contains(tree.admin) {throw Problem("文件正在使用或占用未知")}
+    static func generatedPath(_ path:Substring) -> Bool {
+        let generated:Set<Substring>=["node_modules",".eden-mono","dist","doc_build","__pycache__","jest_cache",".turbo"]
+        return path.split(separator:"/").contains{generated.contains($0)}
+    }
+
+    private func validateFiles(_ tree:Checkout,usage:Usage,impact:TreeImpact) throws {
+        guard usage.valid,!impact.inUse,!usage.contains(tree.admin) else {throw Problem("文件正在使用或占用未知")}
         let markers=["locked","index.lock","MERGE_HEAD","REVERT_HEAD","CHERRY_PICK_HEAD","rebase-apply","rebase-merge","BISECT_START","sequencer"]
         guard !markers.contains(where:{metadata(tree.admin+"/"+$0) != nil}) else {throw Problem("Git 操作进行中")}
-        let flags=try git(path,["ls-files","-v","-z"]).split(separator:"\0")
-        guard flags.allSatisfy({$0.hasPrefix("H ")}) else {throw Problem("索引含隐藏改动或冲突")}
-        guard try git(path,["ls-files","--stage","-z"]).split(separator:"\0").allSatisfy({!$0.hasPrefix("160000 ")}) else {throw Problem("包含 Git 子模块")}
-        guard try git(path,["status","--porcelain=v1","-z","-uall","--ignore-submodules=none"]).isEmpty else {
-            throw Problem("有未提交或未跟踪的文件")
-        }
-        let ignored=try git(path,["ls-files","-o","-i","--exclude-standard","--directory","-z"])
-        let generated:Set<String>=["node_modules",".eden-mono","dist","doc_build","__pycache__","jest_cache",".turbo"]
-        for file in ignored.split(separator:"\0") {
-            let components=file.split(separator:"/").map(String.init)
-            guard components.contains(where:{generated.contains($0)}) else {throw Problem("含需保留的忽略文件")}
-        }
+        guard impact.complete,impact.head==tree.head,impact.branch==tree.branch else {throw Problem("本地状态已变化或未读全")}
+        guard !impact.hidden else {throw Problem("索引含隐藏改动或冲突")}
+        guard !impact.submodules else {throw Problem("包含 Git 子模块")}
+        guard impact.tracked==0 && impact.untracked==0 else {throw Problem("有未提交或未跟踪的文件")}
+        guard impact.ignored.isEmpty else {throw Problem("含需保留的忽略文件")}
     }
 
     func evaluate(_ path:String,usage:Usage) -> TreeRow {
         var row=TreeRow(path:path)
+        row.impact=inspectImpact(path,usage:usage)
         do {
             let tree=try inspect(path)
             row.checkout=tree
             let evidence=try proof(tree)
             row.proof=evidence
-            try checkFiles(tree,usage:usage)
+            try validateFiles(tree,usage:usage,impact:row.impact)
             try verifyTarget(tree,evidence)
         } catch {row.reason=error.localizedDescription}
         return row
@@ -313,7 +312,8 @@ struct TreeInspector {
         guard row.ready,let tree=row.checkout,let mr=row.proof,try inspect(row.path)==tree,
               try proof(tree)==mr else {throw Problem("MR 或工作树已变化")}
         try verifyTarget(tree,mr)
-        try checkFiles(tree,usage:Usage())
+        let usage=Usage()
+        try validateFiles(tree,usage:usage,impact:inspectImpact(tree.path,usage:usage))
         guard try inspect(row.path)==tree else {throw Problem("工作树已变化")}
         let live=Usage()
         guard live.valid,!live.contains(tree.path),!live.contains(tree.admin) else {throw Problem("文件正在使用或占用未知")}
