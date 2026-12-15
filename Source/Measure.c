@@ -5,6 +5,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <stdlib.h>
+#include <stddef.h>
 #include <string.h>
 #include <errno.h>
 #include <stdio.h>
@@ -41,11 +42,19 @@ typedef struct {
     attribute_set_t fields;
     attrreference_t name;
     fsobj_type_t type;
-    off_t allocated;
+    union {
+        off_t allocated;
+        struct { struct timespec modified; off_t allocated; } dated;
+    };
 } Entry;
 #pragma pack(pop)
 
 static int project(const char *name, int mode) {
+    if (mode==InspectWorkspace) {
+        return !strcasecmp(name,".git") || !strcasecmp(name,".hg") || !strcasecmp(name,".svn") ||
+               !strcasecmp(name,".codex") || !strcasecmp(name,".ssh") || !strcasecmp(name,".gnupg") ||
+               !strcasecmp(name,".env") || !strcasecmp(name,".jj");
+    }
     if (mode==3 && (!strcasecmp(name,".vscode") || !strcasecmp(name,"CMakeLists.txt") ||
                     !strcasecmp(name,"Cargo.toml") || !strcasecmp(name,"Package.swift") ||
                     !strcasecmp(name,".gitignore"))) return 0;
@@ -97,6 +106,8 @@ static void walk(int fd, dev_t device, int inspect, Measurement *result, int dep
         .commonattr = ATTR_BULK_REQUIRED | ATTR_CMN_OBJTYPE,
         .fileattr = ATTR_FILE_ALLOCSIZE
     };
+    int dated=inspect==InspectWorkspace;
+    if (dated) attrs.commonattr|=ATTR_CMN_MODTIME;
     char *buffer = malloc(65536);
     if (!buffer || depth>180) { result->incomplete=1; free(buffer); return; }
     int count;
@@ -105,11 +116,15 @@ static void walk(int fd, dev_t device, int inspect, Measurement *result, int dep
         char *p=buffer;
         for (int i=0;i<count;i++) {
             Entry *entry=(Entry *)p;
-            if (entry->length<sizeof(Entry)-8 || p+entry->length>buffer+65536 ||
+            size_t minimum=offsetof(Entry,allocated)+(dated ? sizeof(struct timespec):0);
+            if (entry->fields.fileattr & ATTR_FILE_ALLOCSIZE) minimum+=sizeof(off_t);
+            if (entry->length<minimum || entry->length>(size_t)(buffer+65536-p) ||
                 (entry->fields.commonattr & attrs.commonattr)!=attrs.commonattr) {
                 result->incomplete=1; free(buffer); return;
             }
             p+=entry->length;
+            if (dated && entry->dated.modified.tv_sec>result->latestWrite)
+                result->latestWrite=entry->dated.modified.tv_sec;
             const char *name=(char *)&entry->name + entry->name.attr_dataoffset;
             int guarded=inspect && project(name,inspect);
             if (guarded) result->protectedTree=1;
@@ -136,6 +151,7 @@ static void walk(int fd, dev_t device, int inspect, Measurement *result, int dep
                     walk(child,device,inspect,&sub,depth+1,browser);
                     result->bytes+=sub.bytes;
                     result->files+=sub.files;
+                    if (sub.latestWrite>result->latestWrite) result->latestWrite=sub.latestWrite;
                     result->protectedTree|=sub.protectedTree;
                     result->incomplete|=sub.incomplete;
                     if (browser && sub.bytes>=browser->minimum && !atomic_load(&browser->token->cancelled))
@@ -145,7 +161,7 @@ static void walk(int fd, dev_t device, int inspect, Measurement *result, int dep
                 if (browser) browser->path[length]=0;
             } else if (entry->type==VREG || entry->type==VLNK) {
                 if (entry->type==VLNK && (inspect==2 || inspect==5)) result->protectedTree=1;
-                if (entry->fields.fileattr & ATTR_FILE_ALLOCSIZE) result->bytes+=entry->allocated;
+                if (entry->fields.fileattr & ATTR_FILE_ALLOCSIZE) result->bytes+=(dated ? entry->dated.allocated : entry->allocated);
                 else result->incomplete=1;
                 if (browser && entry->type==VREG && (entry->fields.fileattr & ATTR_FILE_ALLOCSIZE) &&
                     entry->allocated>=browser->minimum && extend(browser,length,name)) {

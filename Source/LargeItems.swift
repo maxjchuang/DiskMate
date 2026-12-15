@@ -82,6 +82,10 @@ private func manualPolicy(_ item:LargeItem) -> (Protection,String?) {
         "library/caches","library/logs","applications"].contains(relative) {
         return (.system,"系统管理目录")
     }
+    if relative==".codex" || covers(".codex/sessions",relative) || covers(".codex/archived_sessions",relative) ||
+       (root==".codex" && (relative.contains(".sqlite") || relative.hasPrefix(".codex/history-repair-"))) {
+        return (.system,"由 Codex 管理")
+    }
     if restrictedAreas.contains(where:{covers($0,relative) || covers(relative,$0)}) {
         return (.system,"凭据或专用工具管理")
     }

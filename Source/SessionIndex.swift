@@ -1,0 +1,251 @@
+import Foundation
+import SQLite3
+
+// This client reads metadata only. Conversation mutations belong to Codex.
+private final class SessionDB {
+    private var handle:OpaquePointer?
+    private let url:URL
+    private var offline=false
+    init(_ url:URL) throws {
+        self.url=url
+        guard url.resolvingSymlinksInPath().path==url.path,
+              sqlite3_open_v2(url.path,&handle,SQLITE_OPEN_READONLY|SQLITE_OPEN_NOMUTEX,nil)==SQLITE_OK else {
+            sqlite3_close(handle)
+            throw Problem("无法只读打开 "+url.lastPathComponent)
+        }
+        sqlite3_busy_timeout(handle,1500)
+    }
+    deinit {sqlite3_close(handle)}
+    private func fileStamp() -> String? {
+        guard let info=metadata(url.path), !["-wal","-shm","-journal"].contains(where:{fm.fileExists(atPath:url.path+$0)}) else {return nil}
+        return "\(info.st_ino):\(info.st_size):\(info.st_mtimespec.tv_sec):\(info.st_mtimespec.tv_nsec)"
+    }
+    func rows(_ sql:String) throws -> [[String]] {
+        if offline {
+            guard let before=fileStamp() else {throw Problem("索引已重新开启，请刷新")}
+            let result=try query(sql)
+            guard before==fileStamp() else {throw Problem("索引已变化，请刷新")}
+            return result
+        }
+        do {return try query(sql)} catch {
+            // A closed WAL database may have no sidecars. macOS read-only
+            // SQLite cannot create them. Retry only against a stable offline file.
+            guard sqlite3_errcode(handle)==SQLITE_CANTOPEN, let before=fileStamp() else {throw error}
+            sqlite3_close(handle)
+            handle=nil
+            guard sqlite3_open_v2(url.absoluteString+"?immutable=1",&handle,
+                SQLITE_OPEN_READONLY|SQLITE_OPEN_URI|SQLITE_OPEN_NOMUTEX,nil)==SQLITE_OK else {throw error}
+            offline=true
+            let result=try query(sql)
+            guard before==fileStamp() else {throw Problem("索引已变化，请刷新")}
+            return result
+        }
+    }
+    private func query(_ sql:String) throws -> [[String]] {
+        var statement:OpaquePointer?
+        defer {sqlite3_finalize(statement)}
+        guard sqlite3_prepare_v2(handle,sql,-1,&statement,nil)==SQLITE_OK else {
+            throw Problem("Codex 索引结构不兼容，已暂停清理")
+        }
+        var result=[[String]]()
+        while true {
+            let code=sqlite3_step(statement)
+            if code==SQLITE_DONE {return result}
+            guard code==SQLITE_ROW else {throw Problem("Codex 索引繁忙，请稍后刷新")}
+            result.append((0..<sqlite3_column_count(statement)).map { i in
+                sqlite3_column_text(statement,i).map{String(cString:$0)} ?? ""
+            })
+        }
+    }
+}
+
+enum SessionPart:String {case scratch="工作文件", conversation="会话记录"}
+struct SessionItem:Identifiable,Equatable {
+    let part:SessionPart
+    let ids:[String]
+    let title:String
+    let path:String
+    let cwd:String
+    let bytes:Int64
+    let last:Int64
+    let archived:Bool
+    let children:Int
+    let inode:ino_t
+    let modified:Int64
+    let lock:String?
+    var id:String {part == .scratch ? path:ids[0]}
+    var short:String {path.hasPrefix(home+"/") ? "~"+path.dropFirst(home.count):path}
+    var days:Int {max(0,Int(Date().timeIntervalSince1970-Double(last))/86400)}
+    var date:Date {Date(timeIntervalSince1970:Double(last))}
+    var detail:String {
+        if part == .scratch {return "移入废纸篓 · "+String(ids.count)+" 个关联会话"}
+        return (archived ? "已归档":"未归档")+" · "+String(ids[0].suffix(8))
+    }
+}
+struct SessionInventory {
+    var rows=[SessionItem]()
+    var history:Int64=0
+    var backups:Int64=0
+    var unassigned:Int64=0
+    var generated:Int64=0
+    var outputBytes:Int64=0
+    var missing=0
+    var protectionError:String?
+}
+
+struct SessionIndex {
+    let root:URL
+    let workspaceBase:URL
+    init(root:URL=URL(fileURLWithPath:home+"/.codex"),workspaceBase:URL=URL(fileURLWithPath:home+"/Documents/Codex")) {
+        self.root=root
+        self.workspaceBase=workspaceBase
+    }
+    private func physical(_ path:String) -> Int64 { (metadata(path)?.st_blocks ?? 0)*512 }
+    private func millis(_ file:stat) -> Int64 {
+        Int64(file.st_mtimespec.tv_sec)*1000+Int64(file.st_mtimespec.tv_nsec/1_000_000)
+    }
+    private func auxiliary(_ file:String,_ sql:String) throws -> Set<String> {
+        let url=root.appendingPathComponent(file)
+        if metadata(url.path)==nil && errno==ENOENT {return []}
+        let data=try SessionDB(url).rows(sql)
+        return Set(data.map{$0[0]})
+    }
+    private func protectedIDs() throws -> Set<String> {
+        var ids=try auxiliary("thread_history_1.sqlite","SELECT DISTINCT thread_id FROM thread_turns WHERE status='inProgress'")
+        ids.formUnion(try auxiliary("queue_1.sqlite","SELECT DISTINCT thread_id FROM queued_items"))
+        ids.formUnion(try auxiliary("sqlite/codex.db","SELECT thread_id FROM active_chat_turns UNION SELECT target_thread_id FROM automations WHERE target_thread_id IS NOT NULL"))
+        let automations=root.appendingPathComponent("automations")
+        if fm.fileExists(atPath:automations.path) {
+            for folder in try fm.contentsOfDirectory(at:automations,includingPropertiesForKeys:nil) {
+                let file=folder.appendingPathComponent("automation.toml")
+                if !fm.fileExists(atPath:file.path) {continue}
+                let settings=try String(contentsOf:file,encoding:.utf8)
+                for line in settings.split(separator:"\n") where line.trimmingCharacters(in:.whitespaces).hasPrefix("target_thread_id") {
+                    for field in line.split(whereSeparator:{!$0.isHexDigit && $0 != "-"}) where UUID(uuidString:String(field)) != nil {
+                        ids.insert(String(field))
+                    }
+                }
+            }
+        }
+        return ids
+    }
+
+    private func logFile(id:String,path:String,archived:Bool) -> (String,stat)? {
+        let prefix=root.appendingPathComponent(archived ? "archived_sessions":"sessions").path+"/"
+        let name=(path as NSString).lastPathComponent
+        guard UUID(uuidString:id) != nil,path.hasPrefix(prefix),name.hasPrefix("rollout-"),
+              name.dropFirst(28).hasPrefix(id),name.hasSuffix(".jsonl") || name.hasSuffix(".jsonl.zst") else {return nil}
+        let file=path.hasSuffix(".zst") ? String(path.dropLast(4)):path
+        let hits=[file,file+".zst"].compactMap{ candidate -> (String,stat)? in
+            guard let info=metadata(candidate),info.st_mode & S_IFMT == S_IFREG,
+                  info.st_uid==getuid(),info.st_nlink==1,
+                  URL(fileURLWithPath:candidate).resolvingSymlinksInPath().path==candidate else {return nil}
+            return (candidate,info)
+        }
+        return hits.count==1 ? hits.first:nil
+    }
+
+    private func projectRoot(_ cwd:String) -> String? {
+        guard cwd.hasPrefix(workspaceBase.path+"/") else {return nil}
+        let pieces=cwd.dropFirst(workspaceBase.path.count+1).split(separator:"/")
+        guard pieces.count>=2,matches(String(pieces[0]),#"^\d{4}-\d{2}-\d{2}$"#),
+              !pieces.contains(".."),!pieces.contains(".") else {return nil}
+        let dir=workspaceBase.path+"/"+pieces.prefix(2).joined(separator:"/")
+        guard URL(fileURLWithPath:dir).resolvingSymlinksInPath().path==dir else {return nil}
+        return dir
+    }
+
+    func scan(only:SessionItem?=nil) throws -> SessionInventory {
+        var inventory=SessionInventory()
+        let state=try SessionDB(root.appendingPathComponent("state_5.sqlite"))
+        let usage=Usage()
+        var held=Set<String>()
+        var goals=Set<String>()
+        do {
+            held=try protectedIDs()
+            goals=try auxiliary("goals_1.sqlite","SELECT thread_id FROM thread_goals WHERE status NOT IN ('complete','completed','cancelled')")
+            held.formUnion(goals)
+        } catch {inventory.protectionError="活动状态无法核实，请刷新后重试"}
+        if !usage.valid {inventory.protectionError="无法确认文件占用，请稍后刷新"}
+        let edges=try state.rows("SELECT parent_thread_id,child_thread_id FROM thread_spawn_edges UNION SELECT attached_thread_parent_id,id FROM threads WHERE attached_thread_parent_id IS NOT NULL")
+        let childCount=Dictionary(grouping:edges,by:{$0[0]}).mapValues(\.count)
+        let all=try state.rows("""
+            SELECT id,rollout_path,cwd,substr(coalesce(nullif(name,''),nullif(title,''),''),1,120),
+                   max(created_at,updated_at,recency_at,coalesce(archived_at,0)),archived,coalesce(is_pinned,0),coalesce(daybreak_enabled,0)
+            FROM threads
+            """)
+        let allowedRoots=[root.appendingPathComponent("sessions").path,root.appendingPathComponent("archived_sessions").path]
+        var active=Set<String>()
+        for r in all {
+            let id=r[0]
+            if held.contains(id) || r[6] != "0" || r[7] != "0" ||
+                usage.contains(root.path+"/thread-writer-locks/"+id+".lock") ||
+                usage.contains(r[1]) || usage.contains(r[1]+".zst") {active.insert(id)}
+        }
+        // Propagate protection both ways in a linked conversation.
+        var count=0
+        repeat {
+            count=active.count
+            for edge in edges where active.contains(edge[0]) || active.contains(edge[1]) {active.formUnion(edge)}
+        } while active.count != count
+        var workGroups=[String:[SessionItem]]()
+        var badWorkspaces=Set<String>()
+        var accounted:Int64=0
+        for r in all {
+            let id=r[0], cwd=r[2], archived=r[5]=="1"
+            if let only,only.part == .conversation && only.id != id {continue}
+            let project=projectRoot(cwd)
+            if let only,only.part == .scratch && project != only.cwd {continue}
+            guard let (path,info)=logFile(id:id,path:r[1],archived:archived),
+                  let stamp=Int64(r[4]),stamp>0 else {
+                inventory.missing+=1
+                if let project {badWorkspaces.insert(project)}
+                continue
+            }
+            let last=max(stamp,Int64(info.st_mtimespec.tv_sec))
+            let childTotal=childCount[id] ?? 0
+            var reason=inventory.protectionError
+            if r[6]=="1" {reason="已置顶"}
+            else if goals.contains(id) {reason="关联目标尚未结束"}
+            else if active.contains(id) {reason="正在使用、有关联任务或排队中"}
+            else if childTotal>0 {reason="含 \(childTotal) 个子会话，防止连带删除"}
+            else if usage.contains(path) {reason="文件正在使用"}
+            let title=r[3].split(whereSeparator:\.isWhitespace).joined(separator:" ")
+            let record=SessionItem(part:.conversation,ids:[id],title:title.isEmpty ? "会话 "+String(id.suffix(8)):title,
+                                   path:path,cwd:cwd,bytes:info.st_blocks*512,last:last,archived:archived,
+                                   children:childTotal,inode:info.st_ino,modified:millis(info),lock:reason)
+            inventory.rows.append(record)
+            accounted+=record.bytes
+            if let project {workGroups[project,default:[]].append(record)}
+        }
+        for (project,group) in workGroups {
+            let work=project+"/work"
+            guard let file=metadata(work),file.st_mode & S_IFMT == S_IFDIR,
+                  file.st_uid==getuid(),URL(fileURLWithPath:work).resolvingSymlinksInPath().path==work else {continue}
+            let measured=measureTree(work,Int32(InspectWorkspace))
+            if only==nil {inventory.outputBytes+=measureTree(project+"/outputs",0).bytes}
+            guard measured.bytes>0 else {continue}
+            let ids=group.map{$0.id}.sorted()
+            let last=max(group.map{$0.last}.max() ?? 0,Int64(file.st_mtimespec.tv_sec),measured.latestWrite)
+            var reason=inventory.protectionError
+            if measured.incomplete != 0 || badWorkspaces.contains(project) {reason="目录或会话信息不完整"}
+            else if measured.protectedTree != 0 || metadata(project+"/.git") != nil {reason="包含代码仓库或受保护配置"}
+            else if ids.contains(where:{goals.contains($0)}) {reason="关联目标尚未结束"}
+            else if usage.contains(project) || ids.contains(where:{active.contains($0)}) {reason="目录在用或会话有关联任务"}
+            inventory.rows.append(SessionItem(part:.scratch,ids:ids,title:(project as NSString).lastPathComponent,
+                path:work,cwd:project,bytes:measured.bytes,last:last,archived:group.allSatisfy{$0.archived},
+                children:0,inode:file.st_ino,modified:millis(file),lock:reason))
+        }
+        if only==nil {
+            inventory.history=physical(root.path+"/thread_history_1.sqlite")
+            inventory.backups=children(root.path).filter{$0.hasPrefix("history-repair-")}.reduce(Int64(0)) {
+                $0+physical(root.path+"/"+$1+"/original.sqlite")
+            }
+            let logs=allowedRoots.reduce(Int64(0)){$0+measureTree($1,0).bytes}
+            inventory.unassigned=max(0,logs-accounted)
+            inventory.generated=measureTree(root.path+"/generated_images",0).bytes+measureTree(root.path+"/attachments",0).bytes
+        }
+        inventory.rows.sort{$0.bytes>$1.bytes}
+        return inventory
+    }
+}

@@ -8,7 +8,8 @@ struct Dashboard:View {
     @ObservedObject var model:Model
     @StateObject private var browser=LargeBrowser()
     @ObservedObject var trees:Worktrees
-    @State private var page=CommandLine.arguments.contains("--worktrees") ? 2 : (CommandLine.arguments.contains("--explore") ? 1:0)
+    @StateObject private var sessions=Sessions()
+    @State private var page=CommandLine.arguments.contains("--sessions") ? 3 : (CommandLine.arguments.contains("--worktrees") ? 2 : (CommandLine.arguments.contains("--explore") ? 1:0))
     @State private var expanded=false
     @State private var confirm=false
     @State private var history=false
@@ -16,7 +17,9 @@ struct Dashboard:View {
         VStack(spacing:0) {
             header
             Divider()
-            if page==2 {
+            if page==3 {
+                SessionView(sessions:sessions,model:model)
+            } else if page==2 {
                 WorktreeView(model:model,trees:trees)
             } else if page==1 {
                 LargeView(model:model,browser:browser)
@@ -54,6 +57,14 @@ struct Dashboard:View {
         }
         .animation(.easeOut(duration:0.2),value:model.focus?.id)
         .frame(minWidth:855,minHeight:560)
+        .onChange(of:sessions.removed) { _, paths in
+            guard !paths.isEmpty else {return}
+            if browser.running {browser.stop()}
+            browser.relock()
+            browser.details=nil
+            browser.items.removeAll { row in paths.contains{covers($0,row.path) || covers(row.path,$0)} }
+            browser.status="会话已处理 · 重新扫描可刷新占用"
+        }
         .onChange(of:trees.removedPaths) { _,paths in
             guard !paths.isEmpty else {return}
             if browser.running {browser.stop()}
@@ -78,7 +89,8 @@ struct Dashboard:View {
                     Text("快速清理").tag(0)
                     Text("大文件与文件夹").tag(1)
                     Text("工作树").tag(2)
-                }.labelsHidden().pickerStyle(.segmented).frame(width:325).disabled(model.cleaning)
+                    Text("Codex 会话").tag(3)
+                }.labelsHidden().pickerStyle(.segmented).frame(width:428).disabled(model.cleaning)
                 Spacer()
                 Button {history=true} label:{Label("体检记录",systemImage:"clock.arrow.circlepath")}
                 if page==0 {

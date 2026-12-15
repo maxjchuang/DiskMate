@@ -2,6 +2,7 @@
 typedef struct {
     int64_t bytes;
     int64_t files;
+    int64_t latestWrite;
     int protectedTree;
     int incomplete;
 } Measurement;
@@ -15,3 +16,6 @@ void stopScan(ScanToken *token);
 void freeScanToken(ScanToken *token);
 int scanLarge(const char *root, const char *excluded, int inspect, int64_t minimum, ScanToken *token, void *context, LargeEntry callback);
 int privateEntryName(const char *name);
+
+// Workspaces may contain scripts. Only guard embedded repositories and protected data here.
+enum { InspectWorkspace = 6 };
