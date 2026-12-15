@@ -3,6 +3,7 @@ import SwiftUI
 struct WorktreeView:View {
     @ObservedObject var model:Model
     @ObservedObject var trees:Worktrees
+    @State private var idle=CommandLine.arguments.contains("--idle-caches")
     @State private var setup=false
     @State private var confirmAuto=false
     @State private var confirmBatch=false
@@ -25,8 +26,28 @@ struct WorktreeView:View {
 
     var body:some View {
         VStack(spacing:0) {
+            HStack {
+                Picker("工作树操作",selection:$idle) {
+                    Text("已合入工作树").tag(false)
+                    Text("闲置依赖").tag(true)
+                }.pickerStyle(.segmented).labelsHidden().frame(width:264)
+                    .disabled(trees.busy || model.cleaning || !trees.measuring.isEmpty)
+                Spacer()
+                Text(idle ? "仅清理可重建缓存":"移除已合入的工作树及本地分支").font(.callout).foregroundStyle(dim)
+            }.padding(.horizontal,22).padding(.top,12)
+            if idle {
+                IdleCacheView(model:model,trees:trees,showingLog:$log)
+            } else {
+                mergedView.onAppear {if !trees.inspected && !trees.busy {trees.scan(model)}}
+            }
+        }
+        .sheet(isPresented:$log) {historyView}
+    }
+
+    private var mergedView:some View {
+        VStack(spacing:0) {
             HStack(spacing:14) {
-                Toggle("每天自动清理",isOn:Binding(get:{trees.enabled},set:{value in
+                Toggle("每天自动移除",isOn:Binding(get:{trees.enabled},set:{value in
                     if value {confirmAuto=true} else {trees.setAutomatic(false,model:model)}
                 })).toggleStyle(.switch).tint(teal)
                     .disabled(trees.busy || model.cleaning || !trees.measuring.isEmpty)
@@ -98,12 +119,13 @@ struct WorktreeView:View {
                     .disabled(trees.busy || trees.selected.isEmpty || model.cleaning || trees.chosen.contains{trees.measuring.contains($0.path)})
             }.padding(18).background(paper)
         }
-        .onAppear {if !trees.inspected && !trees.busy {trees.scan(model)}}
         .sheet(item:$detail) {row in impactSheet(row)}
         .sheet(isPresented:$setup) { TreeSetup(trees:trees,model:model) }
         .sheet(isPresented:$confirmAuto) { confirmation(auto:true) }
         .sheet(isPresented:$confirmBatch) { confirmation(auto:false) }
-        .sheet(isPresented:$log) {
+    }
+
+    private var historyView:some View {
             VStack(alignment:.leading,spacing:14) {
                 Text("工作树清理记录").font(.title2.bold())
                 if trees.history.isEmpty {Text("暂无清理记录").foregroundStyle(dim)}
@@ -111,7 +133,12 @@ struct WorktreeView:View {
                     VStack(alignment:.leading,spacing:14) {
                         ForEach(trees.history) { entry in
                             Text(entry.date.formatted()+" · "+(entry.automatic ? "自动":"手动")).fontWeight(.semibold)
-                            Text("移除 \(entry.removed) / \(entry.checked) · 可用空间净变化 "+(entry.delta.map{amount($0,signed:true)} ?? "未知"))
+                            if let bytes=entry.cacheBytes {
+                                Text("闲置依赖 · 清理 \(entry.removed) / \(entry.checked) 个工作树的缓存 · "+amount(bytes))
+                            } else {
+                                Text("已合入工作树 · 移除 \(entry.removed) / \(entry.checked) 个")
+                            }
+                            Text("可用空间净变化 "+(entry.delta.map{amount($0,signed:true)} ?? "未知"))
                             ForEach(entry.messages.indices,id:\.self){i in Text(entry.messages[i]).font(.callout).foregroundStyle(dim).textSelection(.enabled)}
                             Divider()
                         }
@@ -119,7 +146,6 @@ struct WorktreeView:View {
                 }
                 Button("完成"){log=false}.keyboardShortcut(.cancelAction)
             }.padding(24).frame(width:595,height:415)
-        }
     }
 
     private func item(_ row:TreeRow) -> some View {

@@ -50,7 +50,14 @@ typedef struct {
 #pragma pack(pop)
 
 static int project(const char *name, int mode) {
-    if (mode==InspectWorkspace) {
+    if (mode==InspectDependency) {
+        const char *ext=strrchr(name,'.');
+        if (!strcasecmp(name,".npmrc") || !strncasecmp(name,".env.",5) ||
+            !strcasecmp(name,".gitmodules") || !strcasecmp(name,".aws") ||
+            (ext && (!strcasecmp(ext,".key") || !strcasecmp(ext,".p12") ||
+                     !strcasecmp(ext,".keychain-db") || !strcasecmp(ext,".app")))) return 1;
+    }
+    if (mode==InspectWorkspace || mode==InspectDependency) {
         return !strcasecmp(name,".git") || !strcasecmp(name,".hg") || !strcasecmp(name,".svn") ||
                !strcasecmp(name,".codex") || !strcasecmp(name,".ssh") || !strcasecmp(name,".gnupg") ||
                !strcasecmp(name,".env") || !strcasecmp(name,".jj");
@@ -106,7 +113,7 @@ static void walk(int fd, dev_t device, int inspect, Measurement *result, int dep
         .commonattr = ATTR_BULK_REQUIRED | ATTR_CMN_OBJTYPE,
         .fileattr = ATTR_FILE_ALLOCSIZE
     };
-    int dated=inspect==InspectWorkspace;
+    int dated=inspect==InspectWorkspace || inspect==InspectDependency;
     if (dated) attrs.commonattr|=ATTR_CMN_MODTIME;
     char *buffer = malloc(65536);
     if (!buffer || depth>180) { result->incomplete=1; free(buffer); return; }

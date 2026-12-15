@@ -8,6 +8,7 @@ struct TreeHistory: Codable, Identifiable {
     let removed:Int
     let delta:Int64?
     let messages:[String]
+    var cacheBytes:Int64?
     var id:Date {date}
 }
 
@@ -68,6 +69,17 @@ final class Worktrees: ObservableObject {
     @Published var selected=Set<String>()
     @Published var status="查找 Git 登记的工作树"
     private let preferences:UserDefaults
+    @Published private(set) var idleEnabled:Bool
+    @Published private(set) var idleDays:Int
+    @Published private(set) var idleRows=[IdleRow]()
+    @Published private(set) var idleStatus="检查闲置依赖"
+    @Published private(set) var idleInspected=false
+    @Published private(set) var idleScanning=false
+    @Published var idleSelected=Set<String>()
+    private var lastIdleRun:Date
+    var idleDue:Date {lastIdleRun.addingTimeInterval(86400)}
+    var idleChosen:[IdleRow] {idleRows.filter{$0.ready && idleSelected.contains($0.path)}}
+    var idleCandidates:[IdleRow] {idleRows.filter{$0.ready}}
     private var lastRun:Date
     private let queue=DispatchQueue(label:"YuLiang.Worktrees",qos:.utility)
     private let cli:String?
@@ -87,6 +99,10 @@ final class Worktrees: ObservableObject {
         // Earlier versions allowed writes only under user-selected folders.
         // A previous opt-in does not authorize automatic removal on other volumes.
         enabled=preferences.bool(forKey:"allGitAutomatic")
+        let days=preferences.integer(forKey:"idleCacheDays")
+        idleDays=IdlePolicy.thresholds.contains(days) ? days:30
+        idleEnabled=preferences.bool(forKey:"idleCacheEnabled")
+        lastIdleRun=preferences.object(forKey:"idleCacheLastRun") as? Date ?? .distantPast
         lastRun=preferences.object(forKey:"treeLastRun") as? Date ?? .distantPast
         history=preferences.data(forKey:"treeHistory").flatMap{try? JSONDecoder().decode([TreeHistory].self,from:$0)} ?? []
     }
@@ -111,14 +127,14 @@ final class Worktrees: ObservableObject {
     }
 
     func runIfDue(_ model:Model) {
-        guard enabled, !busy, !model.cleaning, !model.scanning,
-              !NSApp.isActive, Date()>=nextRun else {return}
-        scan(model,automatic:true)
+        guard !busy, !model.cleaning, !model.scanning, measuring.isEmpty, !NSApp.isActive else {return}
+        if enabled && Date()>=nextRun {scan(model,automatic:true)}
+        else if idleEnabled && Date()>=idleDue {scanIdle(model,automatic:true)}
     }
 
     func stopScan() {
         discovery?.cancel()
-        status="正在停止检查…"
+        if idleScanning {idleStatus="正在停止检查…"} else {status="正在停止检查…"}
     }
 
     func scan(_ model:Model, automatic:Bool=false) {
@@ -246,6 +262,9 @@ final class Worktrees: ObservableObject {
                 for path in successes {self.sizes.removeValue(forKey:path)}
                 self.persistSizes()
                 self.rows.removeAll {successes.contains($0.path)}
+                self.idleRows.removeAll {successes.contains($0.path)}
+                self.idleSelected.subtract(successes)
+                if !successes.isEmpty {self.idleInspected=false}
                 for index in self.rows.indices {
                     if let reason=errors[self.rows[index].path] {self.rows[index].reason=reason}
                 }
@@ -265,9 +284,171 @@ final class Worktrees: ObservableObject {
         }
     }
 
-    private func save(removed:Int,automatic:Bool,delta:Int64?,messages:[String]) {
-        let record=TreeHistory(date:Date(),automatic:automatic,checked:messages.count,removed:removed,delta:delta,messages:messages)
+    private func save(removed:Int,automatic:Bool,delta:Int64?,messages:[String],cacheBytes:Int64?=nil) {
+        let record=TreeHistory(date:Date(),automatic:automatic,checked:messages.count,removed:removed,delta:delta,messages:messages,cacheBytes:cacheBytes)
         history=Array(([record]+history).prefix(20))
         preferences.set(try? JSONEncoder().encode(history),forKey:"treeHistory")
+    }
+}
+
+extension Worktrees {
+    func setIdleDays(_ days:Int,model:Model) {
+        guard IdlePolicy.thresholds.contains(days),!busy,!model.cleaning,measuring.isEmpty,days != idleDays else {return}
+        idleDays=days
+        preferences.set(days,forKey:"idleCacheDays")
+        scanIdle(model)
+    }
+
+    func setIdleAutomatic(_ enabled:Bool,model:Model) {
+        guard !busy,!model.cleaning,measuring.isEmpty else {return}
+        idleEnabled=enabled
+        preferences.set(enabled,forKey:"idleCacheEnabled")
+        if enabled {scanIdle(model,automatic:true)}
+    }
+
+    func scanIdle(_ model:Model,automatic:Bool=false) {
+        guard !busy,!model.cleaning,measuring.isEmpty,!automatic || idleEnabled else {return}
+        let inspector=TreeInspector(host:host,cli:cli)
+        let policy=IdlePolicy(days:idleDays,inspector:inspector)
+        let job=GitDiscovery()
+        let cached=preferences.stringArray(forKey:"gitRegistryCache") ?? []
+        discovery=job
+        busy=true
+        scanning=true
+        idleScanning=true
+        idleRows=[]
+        idleSelected=[]
+        idleStatus="正在查找工作树和最近活动…"
+        if automatic {
+            model.cleaning=true
+            lastIdleRun=Date()
+            preferences.set(lastIdleRun,forKey:"idleCacheLastRun")
+        }
+        queue.async {
+            let workers=OperationQueue()
+            workers.maxConcurrentOperationCount=3
+            workers.qualityOfService = .utility
+            do {
+                let sessions=try SessionIndex().directoryActivity()
+                let usage=Usage()
+                try job.run(inspector:inspector,cached:cached) { path in
+                    workers.addOperation {
+                        guard !job.cancelled else {return}
+                        let row=policy.review(path,usage:usage,sessions:sessions)
+                        DispatchQueue.main.async {
+                            guard !job.cancelled else {return}
+                            self.idleRows.append(row)
+                            self.idleStatus="已检查 \(self.idleRows.count) 个工作树"
+                        }
+                    }
+                }
+                if job.cancelled {workers.cancelAllOperations()}
+                workers.waitUntilAllOperationsAreFinished()
+                DispatchQueue.main.async {
+                    self.idleScanning=false
+                    self.scanning=false
+                    self.discovery=nil
+                    if job.cancelled {
+                        self.idleStatus="已停止检查，本轮未清理"
+                        self.busy=false
+                        if automatic {model.cleaning=false}
+                        return
+                    }
+                    self.idleInspected=true
+                    self.preferences.set(job.registries.sorted(),forKey:"gitRegistryCache")
+                    self.idleRows.sort {a,b in a.bytes==b.bytes ? a.path<b.path:a.bytes>b.bytes}
+                    let batch=self.idleCandidates
+                    let gaps=job.skipped==0 ? "":" · \(job.skipped) 处未读全"
+                    self.idleStatus="已检查 \(self.idleRows.count) 个 · 可清缓存 \(batch.count) 个"+gaps
+                    if automatic && !batch.isEmpty {
+                        self.performIdle(batch,model:model,policy:policy,automatic:true)
+                    } else {
+                        self.busy=false
+                        if automatic {
+                            model.cleaning=false
+                            self.save(removed:0,automatic:true,delta:0,messages:self.idleRows.map{$0.short+" · "+($0.reason ?? "保留")},cacheBytes:0)
+                        }
+                    }
+                }
+            } catch {
+                job.cancel()
+                workers.cancelAllOperations()
+                DispatchQueue.main.async {
+                    self.discovery=nil
+                    self.scanning=false
+                    self.idleScanning=false
+                    self.busy=false
+                    self.idleStatus="检查失败 · "+error.localizedDescription
+                    if automatic {
+                        model.cleaning=false
+                        self.save(removed:0,automatic:true,delta:nil,messages:[self.idleStatus],cacheBytes:0)
+                    }
+                }
+            }
+        }
+    }
+
+    func cleanIdleSelected(_ model:Model) {
+        guard !busy,!model.cleaning,measuring.isEmpty,!idleChosen.isEmpty else {return}
+        let policy=IdlePolicy(days:idleDays,inspector:TreeInspector(host:host,cli:cli))
+        busy=true
+        model.cleaning=true
+        performIdle(idleChosen,model:model,policy:policy,automatic:false)
+    }
+
+    private func performIdle(_ batch:[IdleRow],model:Model,policy:IdlePolicy,automatic:Bool) {
+        let skipped=automatic ? idleRows.filter{!$0.ready}.map{$0.short+" · "+($0.reason ?? "保留")} : []
+        queue.async {
+            let before=Disk.read()?.free
+            var notes=[String]()
+            var removed=[String]()
+            var completed=Set<String>()
+            var errors=[String:String]()
+            var bytes:Int64=0
+            for (index,row) in batch.enumerated() {
+                DispatchQueue.main.async {self.idleStatus="正在清理依赖 \(index+1) / \(batch.count) · "+row.label}
+                do {
+                    guard before != nil else {throw Problem("磁盘读数不可用")}
+                    let paths=try policy.remove(row)
+                    removed.append(contentsOf:paths)
+                    completed.insert(row.path)
+                    bytes+=row.bytes
+                    let types=Set(row.folders.map{($0.relative as NSString).lastPathComponent}).sorted().joined(separator:"、")
+                    notes.append(row.short+" · \(paths.count) 个目录 · "+amount(row.bytes)+" · "+types)
+                } catch {
+                    errors[row.path]=error.localizedDescription
+                    notes.append(row.short+" · "+error.localizedDescription)
+                }
+            }
+            let after=Disk.read()?.free
+            let delta=before.flatMap{a in after.map{$0-a}}
+            let done=completed, issues=errors, paths=removed, nominal=bytes, messages=notes+skipped
+            DispatchQueue.main.async {
+                self.removedPaths=paths
+                self.save(removed:done.count,automatic:automatic,delta:delta,messages:messages,cacheBytes:nominal)
+                for i in self.idleRows.indices {
+                    let path=self.idleRows[i].path
+                    if done.contains(path) || issues[path] != nil {
+                        self.idleRows[i].folders=[]
+                        self.idleRows[i].reason=issues[path] ?? "缓存已清理"
+                        self.sizes.removeValue(forKey:path)
+                    }
+                }
+                self.idleSelected=[]
+                self.inspected=false
+                self.persistSizes()
+                self.idleStatus="已清 \(paths.count) 个目录 · "+amount(nominal)+" · 磁盘净变化 "+(delta.map{amount($0,signed:true)} ?? "未知")
+                self.busy=false
+                model.cleaning=false
+                model.tick()
+                for row in batch where self.rows.contains(where:{$0.path==row.path}) {self.measure(row.path)}
+                if automatic {
+                    let note=UNMutableNotificationContent()
+                    note.title="余量 · 闲置依赖清理"
+                    note.body=self.idleStatus
+                    UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:"idle-caches",content:note,trigger:nil)) {_ in}
+                }
+            }
+        }
     }
 }

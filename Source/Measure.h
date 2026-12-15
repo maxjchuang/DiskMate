@@ -18,7 +18,7 @@ int scanLarge(const char *root, const char *excluded, int inspect, int64_t minim
 int privateEntryName(const char *name);
 
 // Workspaces may contain scripts. Only guard embedded repositories and protected data here.
-enum { InspectWorkspace = 6 };
+enum { InspectWorkspace = 6, InspectDependency = 7 };
 
 typedef void (*RegistryHit)(void *context, const char *path);
 int scanStopped(ScanToken *token);

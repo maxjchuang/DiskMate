@@ -1,5 +1,14 @@
 import Foundation
 
+struct LinkedTree: Equatable {
+    let path:String
+    let admin:String
+    let common:String
+    let head:String
+    let branch:String?
+    let inode:ino_t
+}
+
 struct Checkout: Equatable {
     let path: String
     let main: String
@@ -122,7 +131,7 @@ struct TreeInspector {
         name.range(of:#"^[a-zA-Z0-9_][a-zA-Z0-9_.-]*(/[a-zA-Z0-9_][a-zA-Z0-9_.-]*)+$"#,options:.regularExpression) != nil && !name.contains("\n")
     }
 
-    func inspect(_ path:String) throws -> Checkout {
+    func linkedTree(_ path:String) throws -> LinkedTree {
         guard validDirectory(path), let info=metadata(path),
               let marker=metadata(path+"/.git"),marker.st_mode & S_IFMT == S_IFREG,
               try git(path,["rev-parse","--show-toplevel"])==path else {throw Problem("目录已变化或超出范围")}
@@ -137,7 +146,6 @@ struct TreeInspector {
         let primaryPath=String(first.dropFirst(9))
         // Use the common Git directory for operations, including bare and
         // separate-git-dir layouts where no ordinary main checkout exists.
-        let main=common
         guard primaryPath != path, !path.hasPrefix(common+"/"),
               !entries.contains(where:{$0.hasPrefix("worktree "+path+"/")}),
               let record=entries.dropFirst().first(where:{$0.hasPrefix("worktree "+path+"\0")}) else {
@@ -148,6 +156,13 @@ struct TreeInspector {
         let branch=name.isEmpty ? nil:name
         let expected=["worktree "+path,"HEAD "+head,branch.map{"branch refs/heads/"+$0} ?? "detached"]
         guard record.split(separator:"\0").map(String.init)==expected else {throw Problem("Git 工作树已锁定或登记异常")}
+        return LinkedTree(path:path,admin:admin,common:common,head:head,branch:branch,inode:info.st_ino)
+    }
+
+    func inspect(_ path:String) throws -> Checkout {
+        let identity=try linkedTree(path)
+        let main=identity.common
+        let branch=identity.branch
         let source:String
         if let branch {source=branch}
         else {
@@ -165,7 +180,7 @@ struct TreeInspector {
            remoteHead=="refs/remotes/origin/"+source {throw Problem("远端默认分支")}
         let (repo,provider)=try repository(main)
         guard try repository(path)==(repo,provider) else {throw Problem("工作树远端与主仓库不一致")}
-        return Checkout(path:path,main:main,repository:repo,branch:branch,source:source,head:head,inode:info.st_ino,admin:admin,provider:provider)
+        return Checkout(path:path,main:main,repository:repo,branch:branch,source:source,head:identity.head,inode:identity.inode,admin:identity.admin,provider:provider)
     }
 
     private func request(_ checkout:Checkout, status:String, byCommit:Bool=false) throws -> [MRList.Entry] {

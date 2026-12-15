@@ -100,6 +100,26 @@ struct SessionIndex {
         self.root=root
         self.workspaceBase=workspaceBase
     }
+    func directoryActivity() throws -> [String:Int64] {
+        let db=root.appendingPathComponent("state_5.sqlite")
+        if metadata(db.path)==nil && errno==ENOENT {return [:]}
+        let rows=try SessionDB(db).rows("""
+            SELECT cwd,max(max(created_at,updated_at,recency_at,coalesce(archived_at,0)))
+            FROM threads GROUP BY cwd
+            """)
+        var dates=[String:Int64]()
+        for row in rows where row[0].hasPrefix("/") {
+            guard let time=Int64(row[1]) else {throw Problem("无法确认会话活动时间")}
+            let canonical=row[0].withCString { path -> String in
+                guard let resolved=realpath(path,nil) else {return row[0]}
+                defer {free(resolved)}
+                return String(cString:resolved)
+            }
+            dates[canonical]=max(dates[canonical] ?? 0,time)
+        }
+        return dates
+    }
+
     private func physical(_ path:String) -> Int64 { (metadata(path)?.st_blocks ?? 0)*512 }
     private func millis(_ file:stat) -> Int64 {
         Int64(file.st_mtimespec.tv_sec)*1000+Int64(file.st_mtimespec.tv_nsec/1_000_000)
