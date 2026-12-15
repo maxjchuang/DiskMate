@@ -38,7 +38,8 @@ final class Updates: NSObject {
         if latest != nil { openPage() } else { check(manual:true) }
     }
     func checkIfDue() {
-        if let date = defaults.object(forKey:"lastReleaseQuery") as? Date,
+        if defaults.string(forKey:"checkedBuild") == installed,
+           let date = defaults.object(forKey:"lastReleaseQuery") as? Date,
            (0..<86400).contains(Date().timeIntervalSince(date)) {
             if let tag = defaults.string(forKey:"availableRelease"),
                Release(tag_name:tag,draft:false,prerelease:false).newer(than:installed) == true {
@@ -56,16 +57,37 @@ final class Updates: NSObject {
         item.isEnabled = false
         item.title = "正在查询版本…"
         defaults.set(Date(),forKey:"lastReleaseQuery")
+        defaults.set(installed,forKey:"checkedBuild")
         var request = URLRequest(url:api,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:15)
         request.setValue("YuLiang/"+installed,forHTTPHeaderField:"User-Agent")
         request.setValue("application/vnd.github+json",forHTTPHeaderField:"Accept")
         let session = URLSession(configuration:.ephemeral)
         session.dataTask(with:request) { data,response,_ in
             let status = (response as? HTTPURLResponse)?.statusCode
-            let release = status == 200 ? data.flatMap{try? JSONDecoder().decode(Release.self,from:$0)} : nil
-            DispatchQueue.main.async {
-                self.finish(release,manual:manual)
+            if status == 200, let data, let release = try? JSONDecoder().decode(Release.self,from:data) {
+                DispatchQueue.main.async { self.finish(release,manual:manual) }
+            } else {
+                Self.queryReleasePage { release in
+                    DispatchQueue.main.async { self.finish(release,manual:manual) }
+                }
             }
+        }.resume()
+        session.finishTasksAndInvalidate()
+    }
+
+    // Public API limits are shared by clients behind the same network gateway.
+    static func queryReleasePage(completion: @escaping (Release?) -> Void) {
+        var request = URLRequest(url:page,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:15)
+        request.httpMethod = "HEAD"
+        let session = URLSession(configuration:.ephemeral)
+        session.dataTask(with:request) { _,response,_ in
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+                  let url = http.url, url.scheme == "https", url.host == "github.com",
+                  url.deletingLastPathComponent().path == "/maxjchuang/YuLiang/releases/tag" else {
+                completion(nil)
+                return
+            }
+            completion(Release(tag_name:url.lastPathComponent,draft:false,prerelease:false))
         }.resume()
         session.finishTasksAndInvalidate()
     }
@@ -76,6 +98,7 @@ final class Updates: NSObject {
         item.title = "检查更新…  ·  v"+installed
         var message = "当前无法获取正式版本，请稍后重试。"
         if let release, let newer = release.newer(than:installed) {
+            defaults.set(release.tag_name,forKey:"lastVerifiedRelease")
             latest = newer ? release.tag_name : nil
             defaults.set(latest,forKey:"availableRelease")
             if newer {
