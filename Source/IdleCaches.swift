@@ -123,7 +123,8 @@ struct IdlePolicy {
                 return f.st_mode & S_IFMT==S_IFREG
             }
         default:
-            return matches(relative,#"^\.eden-mono/(pnpm|eden-mono)@\d+\.\d+\.\d+$"#)
+            return (relative as NSString).deletingLastPathComponent==".eden-mono"
+                && matches((relative as NSString).lastPathComponent,#"^(pnpm|eden-mono)@\d+\.\d+\.\d+$"#)
                 && Set(names)==["bin","lib"] && inspector.validDirectory(path+"/lib/node_modules")
                 && inspector.validDirectory(path+"/bin")
         }
@@ -199,7 +200,7 @@ struct IdlePolicy {
         }
         do {
             for pair in moved {try fm.removeItem(atPath:pair.temporary)}
-            try fm.removeItem(atPath:staging)
+            guard rmdir(staging)==0 else {throw Problem("暂存目录非空")}
         } catch {throw Problem("部分缓存未移除，暂存位置 "+staging)}
         return moved.map{$0.source}
     }
