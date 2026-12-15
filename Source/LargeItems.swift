@@ -104,7 +104,9 @@ private final class ScanJob {
     }
     func crawl(_ root:String, excluding:String?=nil) {
         let pointer=Unmanaged.passUnretained(self).toOpaque()
-        let failures=scanLarge(root,excluding,minimumBytes,token,pointer) { context,name,bytes,isFolder,partial,guarded in
+        let readonly=protectedRoots.contains{ root.lowercased()==home.lowercased()+"/"+$0 } ||
+            [home+"/Projects",home+"/.codex",home+"/Documents","/System/Volumes/VM"].contains(root)
+        let failures=scanLarge(root,excluding,readonly ? 0:5,minimumBytes,token,pointer) { context,name,bytes,isFolder,partial,guarded in
             guard let context,let name,let raw=String(validatingUTF8:name) else {return}
             let job=Unmanaged<ScanJob>.fromOpaque(context).takeUnretainedValue()
             var path=raw
@@ -223,8 +225,15 @@ final class LargeBrowser:ObservableObject {
                 self.plan=targets
                 self.incompatible=unsupported
                 self.usage=active
-                for root in ["/System/Volumes/VM",dataVolume,"/"] {
-                    task.queue.addOperation {task.crawl(root,excluding:root==dataVolume ? dataVolume+home:nil)}
+                task.queue.addOperation { task.crawl("/System/Volumes/VM") }
+                task.queue.addOperation { task.crawl("/",excluding:home) }
+                // Scan only data-volume entries that have no equivalent at the logical root.
+                for name in children(dataVolume) where !["Users","Volumes","home","mnt"].contains(name) {
+                    let physical=dataVolume+"/"+name
+                    guard let a=metadata(physical),a.st_dev==metadata(dataVolume)?.st_dev else {continue}
+                    if let b=metadata("/"+name),a.st_ino==b.st_ino && a.st_dev==b.st_dev {continue}
+                    if ["System","Library","Applications","private","usr","opt"].contains(name) {continue}
+                    task.queue.addOperation { task.crawl(physical) }
                 }
                 for name in roots {
                     task.queue.addOperation { task.crawl(home+"/"+name) }

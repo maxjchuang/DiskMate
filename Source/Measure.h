@@ -13,5 +13,5 @@ typedef struct ScanToken ScanToken;
 ScanToken *newScanToken(void);
 void stopScan(ScanToken *token);
 void freeScanToken(ScanToken *token);
-int scanLarge(const char *root, const char *excluded, int64_t minimum, ScanToken *token, void *context, LargeEntry callback);
+int scanLarge(const char *root, const char *excluded, int inspect, int64_t minimum, ScanToken *token, void *context, LargeEntry callback);
 int privateEntryName(const char *name);

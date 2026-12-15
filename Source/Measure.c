@@ -117,7 +117,11 @@ static void walk(int fd, dev_t device, int inspect, Measurement *result, int dep
                 if (browser) {
                     if (atomic_load(&browser->token->cancelled)) { free(buffer); return; }
                     if (!extend(browser,length,name)) { result->incomplete=1; continue; }
-                    if (browser->excluded && !strcmp(browser->excluded,browser->path)) {
+                    // A system firmlink may share st_dev with the data volume.
+                    // Enter the user home only through the independent home jobs.
+                    if ((browser->excluded && !strcmp(browser->excluded,browser->path)) ||
+                        !strcmp(browser->path,"/System/Volumes")) {
+                        result->incomplete=1;
                         browser->path[length]=0;
                         continue;
                     }
@@ -179,7 +183,7 @@ int64_t volumeUsage(const char *path) {
     return result.bytes;
 }
 
-int scanLarge(const char *root, const char *excluded, int64_t minimum, ScanToken *token, void *context, LargeEntry callback) {
+int scanLarge(const char *root, const char *excluded, int inspect, int64_t minimum, ScanToken *token, void *context, LargeEntry callback) {
     Browser b={.token=token,.callback=callback,.context=context,.minimum=minimum,.excluded=excluded};
     if (strlcpy(b.path,root,PATH_MAX)>=PATH_MAX) return 1;
     struct stat st;
@@ -195,7 +199,7 @@ int scanLarge(const char *root, const char *excluded, int64_t minimum, ScanToken
     int fd=open(root,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
     if (fd<0) return 1;
     Measurement result={0};
-    walk(fd,st.st_dev,5,&result,0,&b);
+    walk(fd,st.st_dev,inspect,&result,0,&b);
     close(fd);
     if (!atomic_load(&token->cancelled) && result.bytes>=minimum && !excluded && strcmp(root,"/"))
         callback(context,root,result.bytes,1,result.incomplete,guarded || result.protectedTree);
