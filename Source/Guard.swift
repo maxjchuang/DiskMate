@@ -35,6 +35,11 @@ func unavailableDevices() -> [String] {
         return id
     }
 }
+let temporaryRoots = ["/private/tmp",fm.temporaryDirectory.resolvingSymlinksInPath().path]
+func actionRoot(_ path:String) -> String? {
+    if path.hasPrefix(home+"/") {return home}
+    return temporaryRoots.first{path.hasPrefix($0+"/")}
+}
 struct Usage {
     var paths:[String]=[]
     var bundles:Set<String>=[]
@@ -44,8 +49,11 @@ struct Usage {
         bundles=Set(NSWorkspace.shared.runningApplications.compactMap{$0.bundleIdentifier})
         guard result.ok else { return }
         for field in result.text.split(separator:"\0") where field.hasPrefix("n/") {
-            let path=String(field.dropFirst()).replacingOccurrences(of:"/System/Volumes/Data/Users/",with:"/Users/",options:.anchored)
-            if path.hasPrefix(home+"/") { paths.append(path) }
+            let path=String(field.dropFirst())
+                .replacingOccurrences(of:"/System/Volumes/Data/",with:"/",options:.anchored)
+                .replacingOccurrences(of:"/var/",with:"/private/var/",options:.anchored)
+                .replacingOccurrences(of:"/tmp/",with:"/private/tmp/",options:.anchored)
+            if actionRoot(path) != nil { paths.append(path) }
         }
         valid = result.text.contains("\0n/")
     }
@@ -55,7 +63,7 @@ struct Usage {
         if bundles.contains(t.owner) { return "请先退出相关应用" }
         let prefix=t.path+"/"
         if paths.contains(where:{ $0 == t.path || $0.hasPrefix(prefix) }) { return "文件正在使用" }
-        if t.action == .installer && t.path.lowercased().hasSuffix(".dmg") {
+        if (t.action == .installer || t.action == .manual) && t.path.lowercased().hasSuffix(".dmg") {
             let mounts=run(["/usr/bin/hdiutil","info","-plist"])
             guard mounts.ok, let data=try? PropertyListSerialization.propertyList(from:Data(mounts.text.utf8),format:nil) as? [String:Any],
                   let images=data["images"] as? [[String:Any]] else { return "挂载状态未知" }
@@ -76,17 +84,17 @@ struct Reading {
     var modified:Date?
 }
 func pathAllowed(_ path:String) -> Bool {
-    guard path.hasPrefix(home+"/"), !path.contains("\0"),
+    guard let base=actionRoot(path), !path.contains("\0"),
           URL(fileURLWithPath:path).resolvingSymlinksInPath().path == path,
           let st=metadata(path),st.st_uid==getuid(),st.st_dev==metadata(home)?.st_dev else { return false }
     var dir=(path as NSString).deletingLastPathComponent
-    while dir != home && dir.hasPrefix(home+"/") {
-        for flag in [".git",".hg",".svn",".jj",".gitmodules","Package.swift","go.mod","Cargo.toml","pyproject.toml","package.json",".xcodeproj","CMakeLists.txt"] {
+    while dir != base && dir.hasPrefix(base+"/") {
+        for flag in [".git",".hg",".svn",".jj",".gitmodules","Package.swift","go.mod","Cargo.toml","pyproject.toml","package.json",".xcodeproj","CMakeLists.txt","Makefile","pom.xml","go.work","build.gradle","Gemfile",".idea","requirements.txt","composer.json"] {
             if metadata(dir+"/"+flag) != nil { return false }
         }
         dir=(dir as NSString).deletingLastPathComponent
     }
-    return dir == home
+    return dir == base
 }
 func installerSignature(_ path:String) -> Bool {
     guard let file=FileHandle(forReadingAtPath:path) else { return false }
@@ -111,6 +119,7 @@ func readTarget(_ t:Target) -> Reading {
     let mode:Int32
     switch t.action {
     case .view: mode=0
+    case .manual: mode=5
     case .npx: mode=3
     case .plugin,.simulator: mode=1
     case .pnpm: mode=4
@@ -199,7 +208,7 @@ func execute(_ t:Target, expected:Reading) throws -> String {
     case .pnpm(let version): args=try pnpmCommand(t,version)
     case .cache: args=["/bin/rm","-rf","--",t.path]
     case .simulator,.installer,.plugin,.backup: break
-    case .view: throw Problem("仅供查看")
+    case .view,.manual: throw Problem("仅供查看")
     }
     let current=readTarget(t)
     guard current.inode==expected.inode, current.modified==expected.modified, current.keys==expected.keys, current.size==expected.size, current.lock==nil, !current.partial else {

@@ -8,6 +8,6 @@ bundle="../余量.app"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp Info.plist "$bundle/Contents/"
 clang -mmacosx-version-min=14.0 -O2 -c Measure.c -o "$build_dir/Measure.o"
-swiftc -target arm64-apple-macosx14.0 -O -whole-module-optimization -import-objc-header Measure.h Catalog.swift Guard.swift Model.swift Views.swift Updates.swift main.swift "$build_dir/Measure.o" -o "$bundle/Contents/MacOS/YuLiang"
+swiftc -target arm64-apple-macosx14.0 -O -whole-module-optimization -import-objc-header Measure.h Catalog.swift Guard.swift Model.swift LargeItems.swift LargeView.swift Views.swift Updates.swift main.swift "$build_dir/Measure.o" -o "$bundle/Contents/MacOS/YuLiang"
 if [[ -f YuLiang.icns ]]; then cp YuLiang.icns "$bundle/Contents/Resources/"; fi
 codesign --force --sign - "$bundle"

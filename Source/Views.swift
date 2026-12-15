@@ -6,6 +6,8 @@ let paper=Color(nsColor:.controlBackgroundColor)
 let dim=Color.secondary
 struct Dashboard:View {
     @ObservedObject var model:Model
+    @StateObject private var browser=LargeBrowser()
+    @State private var showLarge=CommandLine.arguments.contains("--explore")
     @State private var expanded=false
     @State private var confirm=false
     @State private var history=false
@@ -13,6 +15,10 @@ struct Dashboard:View {
         VStack(spacing:0) {
             header
             Divider()
+            if showLarge {
+                LargeView(model:model,browser:browser)
+                    .onAppear { if !browser.running && browser.items.isEmpty { browser.start() } }
+            } else {
             ScrollView {
                 VStack(spacing:16) {
                     HStack(alignment:.top,spacing:16) {
@@ -33,6 +39,7 @@ struct Dashboard:View {
             }
             Divider()
             footer
+            }
         }
         .background(Color(nsColor:.windowBackgroundColor))
         .overlay(alignment:.trailing) {
@@ -56,10 +63,15 @@ struct Dashboard:View {
             HStack {
                 Image(systemName:"externaldrive.fill").font(.title2).foregroundStyle(teal)
                 Text("余量").font(.title3.bold())
-                Text("Macintosh HD").foregroundStyle(dim)
+                Picker("扫描方式",selection:$showLarge) {
+                    Text("快速清理").tag(false)
+                    Text("大文件与文件夹").tag(true)
+                }.labelsHidden().pickerStyle(.segmented).frame(width:245).disabled(model.cleaning)
                 Spacer()
                 Button {history=true} label:{Label("体检记录",systemImage:"clock.arrow.circlepath")}
-                Button {model.scan()} label:{Label("重新体检",systemImage:"arrow.clockwise")}.disabled(model.scanning || model.cleaning)
+                if !showLarge {
+                    Button {model.scan()} label:{Label("重新体检",systemImage:"arrow.clockwise")}.disabled(model.scanning || model.cleaning)
+                }
             }
             if let d=model.disk {
                 let ratio=Double(d.free)/Double(d.total)
@@ -195,7 +207,7 @@ struct Dashboard:View {
             HStack {
                 Spacer()
                 Button("取消"){confirm=false}.keyboardShortcut(.cancelAction)
-                Button("确认处理",role:.destructive){confirm=false;model.clean()}.buttonStyle(.borderedProminent).tint(.red)
+                Button("确认处理",role:.destructive){confirm=false;browser.stop();browser.items=[];browser.selected=[];model.clean()}.buttonStyle(.borderedProminent).tint(.red)
             }
         }.padding(25).frame(width:510)
     }

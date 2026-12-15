@@ -8,6 +8,31 @@
 #include <string.h>
 #include <errno.h>
 #include <stdio.h>
+#include <stdatomic.h>
+#include <limits.h>
+
+struct ScanToken { atomic_int cancelled; };
+ScanToken *newScanToken(void) { return calloc(1,sizeof(ScanToken)); }
+void stopScan(ScanToken *token) { atomic_store(&token->cancelled,1); }
+void freeScanToken(ScanToken *token) { free(token); }
+typedef struct {
+    ScanToken *token;
+    LargeEntry callback;
+    void *context;
+    int64_t minimum;
+    int errors;
+    const char *excluded;
+    char path[PATH_MAX];
+} Browser;
+
+static int extend(Browser *b,size_t length,const char *name) {
+    size_t n=strlen(name);
+    size_t slash=length>1;
+    if (length+slash+n>=PATH_MAX) { b->errors++; return 0; }
+    if (slash) b->path[length]='/';
+    memcpy(b->path+length+slash,name,n+1);
+    return 1;
+}
 
 // APFS returns variable-length records, with fields aligned to four bytes.
 #pragma pack(push,4)
@@ -24,7 +49,26 @@ static int project(const char *name, int mode) {
     if (mode==3 && (!strcasecmp(name,".vscode") || !strcasecmp(name,"CMakeLists.txt") ||
                     !strcasecmp(name,"Cargo.toml") || !strcasecmp(name,"Package.swift") ||
                     !strcasecmp(name,".gitignore"))) return 0;
-    int strict=mode==2;
+    if (mode==5) {
+        static const char *private[] = {
+            "src", "node_modules", ".gitconfig", "credentials", ".aws", "chat",
+            "chats", "sessions", "conversations", "history.jsonl", "keychains",
+            "backups", "messages", "wallet", "id_rsa", ".env.local", "Gemfile",
+            "Projects", "repos", "Documents", "Desktop", "Downloads", "Movies", "Pictures",
+            "Music", "CloudStorage", "iCloud", "OneDrive", "Dropbox", "LarkShell", "Claude",
+            "Codex", "ChatGPT", "WeChat", "Doubao", "Cursor", "Trae", "ChatHistory",
+            "build.gradle", "pom.xml", "composer.json", "requirements.txt", NULL
+        };
+        for (int i=0; private[i]; i++) if (!strcasecmp(name,private[i])) return 1;
+        const char *suffix=strrchr(name,'.');
+        static const char *extra[] = {".dSYM",".xcworkspace",".bundle",".framework",".kdbx",
+            ".pem",".key",".gpg",".ovpn",".db",".sqlite3",".doc",".xls",".pptx",".numbers",
+            ".java",".rs",".r",".lua",".scala",".zsh",".bash",".fish",".cc",".hpp",".mm",
+            ".svelte",".css",".scss",".csproj",".sln",".vue",".gradle",".mod",".mjs",".cjs",
+            ".lock",".dart",".ps1",".tf",".txt",".rtf",".csv",".ods",".odt",".pfx",".keychain",".git",".swiftpm",".xcodeproj",".bak",".backup",NULL};
+        for (int i=0; suffix && extra[i];i++) if (!strcasecmp(suffix,extra[i])) return 1;
+    }
+    int strict=mode==2 || mode==5;
     static const char *markers[] = {
         ".git", ".hg", ".svn", ".jj", ".bzr", ".gitmodules", ".gitignore",
         ".idea", ".vscode", ".ssh", ".gnupg", ".claude", ".codex", ".env",
@@ -36,16 +80,18 @@ static int project(const char *name, int mode) {
     const char *ext = strrchr(name,'.');
     if (ext && (!strcasecmp(ext,".app") || !strcasecmp(ext,".xcodeproj") ||
                 !strcasecmp(ext,".photoslibrary") || !strcasecmp(ext,".keychain-db"))) return 1;
+    if ((strict || mode==4) && mode!=5 && ext && !strcasecmp(ext,".zip")) return 1;
     if (strict || mode==4) {
         if (!strcasecmp(name,"package.json") || !strcasecmp(name,"go.mod") ||
             !strcasecmp(name,"pyproject.toml") || !strcasecmp(name,"Makefile")) return 1;
-        static const char *source[] = {".ts",".tsx",".js",".jsx",".swift",".py",".go",".c",".cpp",".h",".m",".rs",".rb",".java",".sh",".vue",".kt",".cs",".dart",".php",".html",".sql",".md",".jsonl",".sqlite",".jsx",".kts",".ipynb",".pl",".yaml",".toml",".pem",".p12",".docx",".pdf",".pages",".xlsx",".zip",NULL};
+        static const char *source[] = {".ts",".tsx",".js",".jsx",".swift",".py",".go",".c",".cpp",".h",".m",".rs",".rb",".java",".sh",".vue",".kt",".cs",".dart",".php",".html",".sql",".md",".jsonl",".sqlite",".jsx",".kts",".ipynb",".pl",".yaml",".toml",".pem",".p12",".docx",".pdf",".pages",".xlsx",NULL};
         for (int i=0; ext && source[i]; i++) if (!strcasecmp(ext,source[i])) return 1;
     }
     return 0;
 }
 
-static void walk(int fd, dev_t device, int inspect, Measurement *result, int depth) {
+static void walk(int fd, dev_t device, int inspect, Measurement *result, int depth, Browser *browser) {
+    size_t length=browser ? strlen(browser->path) : 0;
     struct attrlist attrs = {
         .bitmapcount = ATTR_BIT_MAP_COUNT,
         .commonattr = ATTR_BULK_REQUIRED | ATTR_CMN_OBJTYPE,
@@ -55,6 +101,7 @@ static void walk(int fd, dev_t device, int inspect, Measurement *result, int dep
     if (!buffer || depth>180) { result->incomplete=1; free(buffer); return; }
     int count;
     while ((count=getattrlistbulk(fd,&attrs,buffer,65536,0)) > 0) {
+        if (browser && atomic_load(&browser->token->cancelled)) { free(buffer); return; }
         char *p=buffer;
         for (int i=0;i<count;i++) {
             Entry *entry=(Entry *)p;
@@ -64,18 +111,43 @@ static void walk(int fd, dev_t device, int inspect, Measurement *result, int dep
             }
             p+=entry->length;
             const char *name=(char *)&entry->name + entry->name.attr_dataoffset;
-            if (inspect && project(name,inspect)) result->protectedTree=1;
+            int guarded=inspect && project(name,inspect);
+            if (guarded) result->protectedTree=1;
             if (entry->type==VDIR) {
+                if (browser) {
+                    if (atomic_load(&browser->token->cancelled)) { free(buffer); return; }
+                    if (!extend(browser,length,name)) { result->incomplete=1; continue; }
+                    if (browser->excluded && !strcmp(browser->excluded,browser->path)) {
+                        browser->path[length]=0;
+                        continue;
+                    }
+                }
                 int child=openat(fd,name,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
-                if (child<0) { result->incomplete=1; continue; }
                 struct stat st;
-                if (fstat(child,&st) || device!=st.st_dev) result->incomplete=1;
-                else walk(child,device,inspect,result,depth+1);
-                close(child);
+                if (child<0 || fstat(child,&st)) {
+                    result->incomplete=1;
+                    if (browser) browser->errors++;
+                } else if (device==st.st_dev) {
+                    Measurement sub={0};
+                    walk(child,device,inspect,&sub,depth+1,browser);
+                    result->bytes+=sub.bytes;
+                    result->files+=sub.files;
+                    result->protectedTree|=sub.protectedTree;
+                    result->incomplete|=sub.incomplete;
+                    if (browser && sub.bytes>=browser->minimum && !atomic_load(&browser->token->cancelled))
+                        browser->callback(browser->context,browser->path,sub.bytes,1,sub.incomplete,guarded||sub.protectedTree);
+                } else result->incomplete=1;
+                if (child>=0) close(child);
+                if (browser) browser->path[length]=0;
             } else if (entry->type==VREG || entry->type==VLNK) {
-                if (entry->type==VLNK && inspect==2) result->protectedTree=1;
+                if (entry->type==VLNK && (inspect==2 || inspect==5)) result->protectedTree=1;
                 if (entry->fields.fileattr & ATTR_FILE_ALLOCSIZE) result->bytes+=entry->allocated;
                 else result->incomplete=1;
+                if (browser && entry->type==VREG && (entry->fields.fileattr & ATTR_FILE_ALLOCSIZE) &&
+                    entry->allocated>=browser->minimum && extend(browser,length,name)) {
+                    browser->callback(browser->context,browser->path,entry->allocated,0,0,guarded);
+                    browser->path[length]=0;
+                }
                 result->files++;
             } else if (inspect) result->protectedTree=1;
         }
@@ -94,7 +166,7 @@ Measurement measureTree(const char *path, int inspect) {
     } else if (S_ISDIR(st.st_mode)) {
         int fd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
         if (fd<0) result.incomplete=1;
-        else { walk(fd,st.st_dev,inspect,&result,0); close(fd); }
+        else { walk(fd,st.st_dev,inspect,&result,0,NULL); close(fd); }
     } else result.incomplete=1;
     return result;
 }
@@ -106,3 +178,27 @@ int64_t volumeUsage(const char *path) {
     if (getattrlist(path,&attrs,&result,sizeof(result),0) || result.length!=sizeof(result)) return -1;
     return result.bytes;
 }
+
+int scanLarge(const char *root, const char *excluded, int64_t minimum, ScanToken *token, void *context, LargeEntry callback) {
+    Browser b={.token=token,.callback=callback,.context=context,.minimum=minimum,.excluded=excluded};
+    if (strlcpy(b.path,root,PATH_MAX)>=PATH_MAX) return 1;
+    struct stat st;
+    if (lstat(root,&st)) return 1;
+    if (S_ISLNK(st.st_mode)) return 0;
+    const char *name=strrchr(root,'/');
+    int guarded=project(name ? name+1 : root,5);
+    if (S_ISREG(st.st_mode)) {
+        if (st.st_blocks*512>=minimum) callback(context,root,st.st_blocks*512,0,0,guarded);
+        return 0;
+    }
+    if (!S_ISDIR(st.st_mode)) return 0;
+    int fd=open(root,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
+    if (fd<0) return 1;
+    Measurement result={0};
+    walk(fd,st.st_dev,5,&result,0,&b);
+    close(fd);
+    if (!atomic_load(&token->cancelled) && result.bytes>=minimum && !excluded && strcmp(root,"/"))
+        callback(context,root,result.bytes,1,result.incomplete,guarded || result.protectedTree);
+    return b.errors + (result.incomplete && !b.errors);
+}
+int privateEntryName(const char *name) { return project(name,5); }

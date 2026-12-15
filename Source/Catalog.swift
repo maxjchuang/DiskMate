@@ -38,8 +38,8 @@ func expired(_ s:stat, days:Int) -> Bool {
 }
 
 enum Action: Equatable {
-    case view, cache, go, npm, npx, pip, pnpm(String), plugin, installer, backup, simulator
-    var trash:Bool { self == .plugin || self == .installer || self == .backup }
+    case view, manual, cache, go, npm, npx, pip, pnpm(String), plugin, installer, backup, simulator
+    var trash:Bool { self == .manual || self == .plugin || self == .installer || self == .backup }
     var safe:Bool { [.cache,.go,.npm,.pip].contains(self) }
     var label:String {
         if trash { return "移入废纸篓" }
@@ -74,6 +74,7 @@ struct Target:Identifiable,Equatable {
         case .npx: return "仅移除符合 npm 结构的临时工具，跳过自定义目录。下次调用需要重新下载，私有包可能需要登录。"
         case .pnpm: return "先核对这一代存储对应的 pnpm 和实际路径，再由它回收未引用的包。其他版本与项目目录受保护，实际释放可能很少。"
         case .simulator: return "仅删除此失效模拟设备。设备内的应用和测试数据永久丢失，操作前会再次核对 UUID、可用状态及进程占用。"
+        case .manual: return "手动选择移入废纸篓。请核对完整路径和内容，应用可能依赖这些文件。清空废纸篓后才能回收空间。"
         case .view: return "受保护或由系统、应用管理。可在访达定位该目录。"
         default: return "将此项单独移入废纸篓，可在访达放回。清空废纸篓前通常不会增加可用空间。"
         }
