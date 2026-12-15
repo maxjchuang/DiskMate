@@ -63,7 +63,8 @@ final class Delegate:NSObject,NSApplicationDelegate,UNUserNotificationCenterDele
         alertLine.title=warning ?? "磁盘水位正常"
     }
     func applicationShouldTerminate(_ sender:NSApplication) -> NSApplication.TerminateReply {
-        if model.cleaning { show(); NSSound.beep(); return .terminateCancel }
+        if model.cleaning && !trees.scanning { show(); NSSound.beep(); return .terminateCancel }
+        trees.stopScan()
         return .terminateNow
     }
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool) -> Bool { show(); return true }

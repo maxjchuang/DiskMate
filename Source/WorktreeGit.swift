@@ -9,14 +9,21 @@ struct Checkout: Equatable {
     let head: String
     let inode: ino_t
     let admin: String
+    let provider: MergeProvider
 }
+
+enum MergeProvider:String {case codebase="MR", github="PR", local="Git"}
 
 struct MergeProof: Equatable {
     let number: Int
     let source: String
     let target: String
     let tip: String
-    let url: URL
+    let url: URL?
+    var provider:MergeProvider = .codebase
+    var ref:String? = nil
+    var destination:String {ref ?? "refs/remotes/origin/"+target}
+    var label:String { provider == .local ? "Git → "+target : provider.rawValue+" #"+String(number) }
 }
 
 struct TreeRow: Identifiable {
@@ -31,7 +38,7 @@ struct TreeRow: Identifiable {
         return url.deletingLastPathComponent().lastPathComponent == "worktrees"
             ? url.lastPathComponent : url.deletingLastPathComponent().lastPathComponent+"/"+url.lastPathComponent
     }
-    var short: String { "~"+path.dropFirst(home.count) }
+    var short: String { path.hasPrefix(home+"/") ? "~"+path.dropFirst(home.count) : path }
 }
 
 private struct MRList: Decodable {
@@ -54,7 +61,6 @@ private struct MRList: Decodable {
 }
 
 struct TreeInspector {
-    let roots: [String]
     let host: String
     let cli: String?
 
@@ -66,50 +72,49 @@ struct TreeInspector {
         return bins.map{$0+"/codebase"}.first{fm.isExecutableFile(atPath:$0)}
     }
 
-    private func validDirectory(_ path:String) -> Bool {
-        guard path.hasPrefix(home+"/"), !path.contains("\n"), !path.contains("\0"),
-              URL(fileURLWithPath:path).resolvingSymlinksInPath().path==path,
-              let info=metadata(path) else {return false}
-        return info.st_uid==getuid() && (info.st_mode & S_IFMT)==S_IFDIR && info.st_dev==metadata(home)?.st_dev
+    func validDirectory(_ path:String) -> Bool {
+        guard path.hasPrefix("/"),path != "/",!path.contains("\n"),!path.contains("\0"),
+              !path.split(separator:"/").contains(where:{[".Trash",".Trashes"].contains($0)}),
+              let info=metadata(path),info.st_uid==getuid(),info.st_mode & S_IFMT == S_IFDIR,
+              let canonical=realpath(path,nil) else {return false}
+        defer {free(canonical)}
+        guard String(cString:canonical)==path else {return false}
+        var volume=statfs()
+        return statfs(path,&volume)==0 && volume.f_flags & UInt32(MNT_LOCAL) != 0 &&
+            volume.f_flags & UInt32(MNT_RDONLY)==0
     }
 
-    // The selected folder contains worktrees directly or grouped by task.
-    func discover() throws -> [String] {
-        var found=Set<String>()
-        for root in roots {
-            if metadata(root)==nil && errno==ENOENT {continue}
-            guard validDirectory(root) else {throw Problem("所选工作树目录不可访问或属于链接")}
-            func descend(_ dir:String,_ depth:Int) throws {
-                for name in try fm.contentsOfDirectory(atPath:dir) where ![".git","node_modules",".Trash"].contains(name) {
-                    let child=dir+"/"+name
-                    guard validDirectory(child) else {continue}
-                    if let marker=metadata(child+"/.git") {
-                        if marker.st_mode & S_IFMT == S_IFREG {found.insert(child)}
-                    } else if depth>0 {try descend(child,depth-1)}
-                }
-            }
-            try descend(root,1)
+    func registered(_ common:String) throws -> [String] {
+        let records=try git(common,["worktree","list","--porcelain","-z"]).components(separatedBy:"\0\0")
+        return records.dropFirst().compactMap { record in
+            guard record.hasPrefix("worktree "),let first=record.split(separator:"\0").first else {return nil}
+            let path=String(first.dropFirst(9))
+            if path.contains("\n") {return nil}
+            guard path.hasPrefix("/") else {return nil}
+            return path
         }
-        return found.sorted()
     }
 
     private func git(_ path:String,_ arguments:[String], mutation:Bool=false) throws -> String {
-        let options=["/usr/bin/git","--no-optional-locks","-c","core.fsmonitor=false","-c","core.hooksPath=/dev/null","-C",path]
+        let options=["/usr/bin/git","--no-optional-locks","--no-replace-objects","-c","core.fsmonitor=false","-c","core.hooksPath=/dev/null","-C",path]
         let result=run(options+arguments,env:["GIT_TERMINAL_PROMPT":"0","GIT_NO_LAZY_FETCH":"1","GIT_CONFIG_NOSYSTEM":"1"],timeout:mutation ? 3600:60)
         guard result.ok else {throw Problem(mutation ? "Git 拒绝操作，请重新核查" : "Git 无法核实状态")}
         return result.text.hasSuffix("\n") ? String(result.text.dropLast()) : result.text
     }
 
-    private func repository(_ path:String) throws -> String {
+    private func repository(_ path:String) throws -> (String,MergeProvider) {
+        let remotes=try git(path,["remote"]).split(separator:"\n")
+        guard remotes.contains("origin") else {return ("",.local)}
         let remote=try git(path,["remote","get-url","origin"])
-        let prefixes=["git@"+host+":","ssh://git@"+host+"/","https://"+host+"/"]
-        guard !host.isEmpty,let prefix=prefixes.first(where:{remote.hasPrefix($0)}) else {
-            throw Problem("远端与配置的 Codebase 主机不匹配")
+        for (server,type) in [(host,MergeProvider.codebase),("github.com",MergeProvider.github)] where !server.isEmpty {
+            let prefixes=["git@"+server+":","ssh://git@"+server+"/","https://"+server+"/"]
+            guard let prefix=prefixes.first(where:{remote.hasPrefix($0)}) else {continue}
+            var repo=String(remote.dropFirst(prefix.count))
+            if repo.hasSuffix(".git") {repo.removeLast(4)}
+            guard matchesRepo(repo) else {throw Problem("仓库地址无法核实")}
+            return (repo,type)
         }
-        var repo=String(remote.dropFirst(prefix.count))
-        if repo.hasSuffix(".git") {repo.removeLast(4)}
-        guard matchesRepo(repo) else {throw Problem("仓库地址无法核实")}
-        return repo
+        return ("",.local)
     }
 
     private func matchesRepo(_ name:String) -> Bool {
@@ -118,7 +123,6 @@ struct TreeInspector {
 
     func inspect(_ path:String) throws -> Checkout {
         guard validDirectory(path), let info=metadata(path),
-              roots.contains(where:{validDirectory($0) && path.hasPrefix($0+"/") && path.dropFirst($0.count+1).split(separator:"/").count<=2}),
               let marker=metadata(path+"/.git"),marker.st_mode & S_IFMT == S_IFREG,
               try git(path,["rev-parse","--show-toplevel"])==path else {throw Problem("目录已变化或超出范围")}
         let admin=try git(path,["rev-parse","--absolute-git-dir"])
@@ -129,8 +133,11 @@ struct TreeInspector {
         let entries=try git(path,["worktree","list","--porcelain","-z"]).components(separatedBy:"\0\0")
         guard let primary=entries.first,primary.hasPrefix("worktree "),
               let first=primary.split(separator:"\0").first else {throw Problem("找不到主工作区")}
-        let main=String(first.dropFirst(9))
-        guard main != path,validDirectory(main),common==main+"/.git",
+        let primaryPath=String(first.dropFirst(9))
+        // Use the common Git directory for operations, including bare and
+        // separate-git-dir layouts where no ordinary main checkout exists.
+        let main=common
+        guard primaryPath != path, !path.hasPrefix(common+"/"),
               !entries.contains(where:{$0.hasPrefix("worktree "+path+"/")}),
               let record=entries.dropFirst().first(where:{$0.hasPrefix("worktree "+path+"\0")}) else {
             throw Problem("主工作区缺失或包含嵌套工作树")
@@ -153,9 +160,11 @@ struct TreeInspector {
               !source.hasPrefix("release/"), source.range(of:#"^[a-fA-F0-9]{7,64}$"#,options:.regularExpression)==nil else {
             throw Problem("长期分支或无法确认来源")
         }
-        let repo=try repository(main)
-        guard try repository(path)==repo else {throw Problem("工作树远端与主仓库不一致")}
-        return Checkout(path:path,main:main,repository:repo,branch:branch,source:source,head:head,inode:info.st_ino,admin:admin)
+        if let remoteHead=try? git(main,["symbolic-ref","--quiet","refs/remotes/origin/HEAD"]),
+           remoteHead=="refs/remotes/origin/"+source {throw Problem("远端默认分支")}
+        let (repo,provider)=try repository(main)
+        guard try repository(path)==(repo,provider) else {throw Problem("工作树远端与主仓库不一致")}
+        return Checkout(path:path,main:main,repository:repo,branch:branch,source:source,head:head,inode:info.st_ino,admin:admin,provider:provider)
     }
 
     private func request(_ checkout:Checkout, status:String, byCommit:Bool=false) throws -> [MRList.Entry] {
@@ -170,6 +179,11 @@ struct TreeInspector {
     }
 
     func proof(_ checkout:Checkout) throws -> MergeProof {
+        switch checkout.provider {
+        case .github: return try githubProof(checkout)
+        case .local: return try localProof(checkout)
+        case .codebase: break
+        }
         let open=try request(checkout,status:"open")
         if !open.isEmpty {throw Problem("MR #\(open[0].Number) 仍在进行")}
         let direct=try request(checkout,status:"merged")
@@ -196,8 +210,70 @@ struct TreeInspector {
         throw Problem(list.isEmpty ? "未找到已合入的 MR":"本地提交与合入版本不匹配")
     }
 
+    private struct Pull:Decodable {
+        let number:Int
+        let state:String
+        let headRefName:String
+        let baseRefName:String
+        let headRefOid:String
+        let isCrossRepository:Bool
+        let mergedAt:String?
+        let url:String
+    }
+
+    private func githubProof(_ tree:Checkout) throws -> MergeProof {
+        let paths=["/opt/homebrew/bin/gh","/usr/local/bin/gh",home+"/.local/bin/gh"]
+        guard let gh=paths.first(where:{fm.isExecutableFile(atPath:$0)}) else {
+            throw Problem("需要 GitHub CLI 核实 PR")
+        }
+        let names="number,state,headRefName,baseRefName,headRefOid,isCrossRepository,mergedAt,url"
+        let result=run([gh,"pr","list","--repo","github.com/"+tree.repository,"--state","all",
+                        "--head",tree.source,"--limit","50","--json",names],
+                       env:["GH_PROMPT_DISABLED":"1","GH_NO_UPDATE_NOTIFIER":"1"],timeout:35)
+        guard result.ok,let pulls=try? JSONDecoder().decode([Pull].self,from:Data(result.text.utf8)),pulls.count<50 else {
+            throw Problem("PR 核查失败，请检查 gh 登录或网络")
+        }
+        guard let pr=pulls.filter({!$0.isCrossRepository && $0.headRefName==tree.source}).max(by:{$0.number<$1.number}) else {
+            throw Problem("未找到同仓库 PR")
+        }
+        guard pr.state=="MERGED",pr.mergedAt != nil else {throw Problem("PR #\(pr.number) 尚未合入")}
+        guard pr.headRefOid==tree.head,pr.baseRefName != tree.source,
+              let url=URL(string:"https://github.com/"+tree.repository+"/pull/"+String(pr.number)),
+              url.absoluteString.lowercased()==pr.url.lowercased() else {throw Problem("本地提交与合入 PR 不一致")}
+        return MergeProof(number:pr.number,source:tree.source,target:pr.baseRefName,tip:tree.head,url:url,provider:.github)
+    }
+
+    private func localProof(_ tree:Checkout) throws -> MergeProof {
+        let remote=try git(tree.main,["remote"]).split(separator:"\n").contains("origin")
+        let symbolic=remote ? "refs/remotes/origin/HEAD":"HEAD"
+        guard let target=try? git(tree.main,["symbolic-ref","--quiet",symbolic]) else {
+            throw Problem("无法确认 Git 默认分支")
+        }
+        let prefix=remote ? "refs/remotes/origin/":"refs/heads/"
+        guard target.hasPrefix(prefix) else {throw Problem("无法确认 Git 默认分支")}
+        let name=String(target.dropFirst(prefix.count))
+        guard name != tree.source,remote || ["main","master","trunk","develop"].contains(name) else {
+            throw Problem("默认分支或合入目标不明确")
+        }
+        // An ancestor test alone also matches unused branches created at HEAD.
+        // Require a first-parent merge which explicitly introduced this tip.
+        guard (try? git(tree.main,["merge-base","--is-ancestor",tree.head,target])) != nil else {
+            throw Problem("提交尚未进入 Git 默认分支")
+        }
+        let log=try git(tree.main,["rev-list","--first-parent","--merges","--parents",target,"^"+tree.head])
+        for line in log.split(separator:"\n") {
+            let ids=line.split(separator:" ").map(String.init)
+            guard ids.count>=3, ids.dropFirst(2).contains(tree.head),ids[1] != tree.head else {continue}
+            let bases=try git(tree.main,["merge-base",tree.head,ids[1]])
+            if bases != tree.head {
+                return MergeProof(number:0,source:tree.source,target:name,tip:ids[0],url:nil,provider:.local,ref:target)
+            }
+        }
+        throw Problem("没有引入此提交的 Git 合并记录")
+    }
+
     private func verifyTarget(_ tree:Checkout,_ proof:MergeProof) throws {
-        guard (try? git(tree.path,["merge-base","--is-ancestor",tree.head,"refs/remotes/origin/"+proof.target])) != nil
+        guard (try? git(tree.path,["merge-base","--is-ancestor",tree.head,proof.destination])) != nil
         else {throw Problem("目标分支本地记录不足，请先同步仓库")}
     }
 
@@ -251,7 +327,7 @@ struct TreeInspector {
         let ref="refs/heads/"+branch
         let kept="工作树已移除，本地分支待核查"
         guard (try? git(tree.main,["rev-parse","--verify",ref]))==tree.head else {return kept}
-        let destination="refs/remotes/origin/"+mr.target
+        let destination=mr.destination
         let args=["-c","branch."+branch+".remote=.","-c","branch."+branch+".merge="+destination,"branch","-d","--",branch]
         guard (try? git(tree.main,args,mutation:true)) != nil,
               (try? git(tree.main,["for-each-ref","--format=%(refname)",ref]))=="" else {return kept}

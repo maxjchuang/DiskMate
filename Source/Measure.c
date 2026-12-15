@@ -222,3 +222,5 @@ int scanLarge(const char *root, const char *excluded, int inspect, int64_t minim
     return b.errors + (result.incomplete && !b.errors);
 }
 int privateEntryName(const char *name) { return project(name,5); }
+
+int scanStopped(ScanToken *token) { return atomic_load(&token->cancelled); }

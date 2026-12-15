@@ -19,3 +19,7 @@ int privateEntryName(const char *name);
 
 // Workspaces may contain scripts. Only guard embedded repositories and protected data here.
 enum { InspectWorkspace = 6 };
+
+typedef void (*RegistryHit)(void *context, const char *path);
+int scanStopped(ScanToken *token);
+int searchGitRegistries(const char *volume, ScanToken *token, void *context, RegistryHit hit);

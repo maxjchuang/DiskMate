@@ -12,7 +12,9 @@ struct TreeHistory: Codable, Identifiable {
 }
 
 final class Worktrees: ObservableObject {
-    @Published private(set) var roots:[String]
+    @Published private(set) var scanning=false
+    @Published private(set) var coverage="全部本地磁盘"
+    private var discovery:GitDiscovery?
     @Published private(set) var host:String
     @Published private(set) var enabled:Bool
     @Published private(set) var rows:[TreeRow]=[]
@@ -21,63 +23,63 @@ final class Worktrees: ObservableObject {
     @Published private(set) var history:[TreeHistory]
     @Published private(set) var removedPaths=[String]()
     @Published var selected=Set<String>()
-    @Published var status="检查已合入的 MR 和本地改动"
+    @Published var status="查找 Git 登记的工作树"
     private let preferences:UserDefaults
     private var lastRun:Date
     private let queue=DispatchQueue(label:"YuLiang.Worktrees",qos:.utility)
     private let cli:String?
     var candidates:[TreeRow] {rows.filter{$0.ready}}
     var chosen:[TreeRow] {rows.filter{$0.ready && selected.contains($0.path)}}
-    var configured:Bool {!roots.isEmpty && !host.isEmpty && cli != nil}
     var nextRun:Date {lastRun.addingTimeInterval(86400)}
 
     init(preferences:UserDefaults = .standard,cli:String?=TreeInspector.findCLI()) {
         self.preferences=preferences
         self.cli=cli
-        roots=preferences.stringArray(forKey:"treeRoots") ?? [home+"/.codex/worktrees"]
         host=preferences.string(forKey:"treeHost") ?? ""
-        enabled=preferences.bool(forKey:"treeAutomatic")
+        // Earlier versions allowed writes only under user-selected folders.
+        // A previous opt-in does not authorize automatic removal on other volumes.
+        enabled=preferences.bool(forKey:"allGitAutomatic")
         lastRun=preferences.object(forKey:"treeLastRun") as? Date ?? .distantPast
         history=preferences.data(forKey:"treeHistory").flatMap{try? JSONDecoder().decode([TreeHistory].self,from:$0)} ?? []
     }
 
-    func configure(_ paths:[String],host:String) {
-        guard !busy else {return}
-        let newRoots=Array(Set(paths)).sorted()
-        guard self.host != host || roots.sorted() != newRoots else {return}
+    func configure(host:String) {
+        guard !busy, self.host != host else {return}
         enabled=false
-        preferences.set(false,forKey:"treeAutomatic")
-        roots=newRoots
+        preferences.set(false,forKey:"allGitAutomatic")
         self.host=host
-        preferences.set(roots,forKey:"treeRoots")
         preferences.set(host,forKey:"treeHost")
         rows=[]
         selected=[]
         inspected=false
-        status="范围已更新，自动清理已关闭"
+        status="核查设置已更新"
     }
 
     func setAutomatic(_ value:Bool, model:Model) {
-        guard !busy, !model.cleaning, !value || configured else {return}
+        guard !busy, !model.cleaning else {return}
         enabled=value
-        preferences.set(value,forKey:"treeAutomatic")
+        preferences.set(value,forKey:"allGitAutomatic")
         if value {scan(model,automatic:true)}
     }
 
     func runIfDue(_ model:Model) {
-        guard enabled, configured, !busy, !model.cleaning, !model.scanning,
+        guard enabled, !busy, !model.cleaning, !model.scanning,
               !NSApp.isActive, Date()>=nextRun else {return}
         scan(model,automatic:true)
     }
 
+    func stopScan() {
+        discovery?.cancel()
+        status="正在停止检查…"
+    }
+
     func scan(_ model:Model, automatic:Bool=false) {
-        guard !busy,!model.cleaning, !automatic || enabled else {return}
-        guard configured else {
-            status=cli==nil ? "找不到 Codebase CLI，请安装并登录后重新启动应用" : "请先设置 Codebase 主机和工作树目录"
-            return
-        }
-        let inspector=TreeInspector(roots:roots,host:host,cli:cli)
+        guard !busy, !model.cleaning, !automatic || enabled else {return}
+        let inspector=TreeInspector(host:host,cli:cli)
+        let job=GitDiscovery()
+        discovery=job
         busy=true
+        scanning=true
         if automatic {
             model.cleaning=true
             lastRun=Date()
@@ -85,29 +87,43 @@ final class Worktrees: ObservableObject {
         }
         rows=[]
         selected=[]
-        status="正在查找工作树…"
+        status="正在查找本地 Git 登记…"
+        let cached=preferences.stringArray(forKey:"gitRegistryCache") ?? []
         queue.async {
+            let workers=OperationQueue()
+            workers.maxConcurrentOperationCount=3
+            workers.qualityOfService = .utility
+            let usage=Usage()
             do {
-                let paths=try inspector.discover()
-                let usage=Usage()
-                let workers=OperationQueue()
-                workers.maxConcurrentOperationCount=3
-                workers.qualityOfService = .utility
-                for path in paths {
+                try job.run(inspector:inspector,cached:cached) { path in
                     workers.addOperation {
+                        guard !job.cancelled else {return}
                         let row=inspector.evaluate(path,usage:usage)
                         DispatchQueue.main.async {
+                            guard !job.cancelled else {return}
                             self.rows.append(row)
-                            self.status="正在核查 \(self.rows.count) / \(paths.count)"
+                            self.status="扫描本地磁盘 · 已核查 \(self.rows.count) 个"
                         }
                     }
                 }
+                if job.cancelled { workers.cancelAllOperations() }
                 workers.waitUntilAllOperationsAreFinished()
                 DispatchQueue.main.async {
+                    self.discovery=nil
+                    self.scanning=false
+                    if job.cancelled {
+                        self.busy=false
+                        if automatic {model.cleaning=false}
+                        self.status="已停止 · 已检查 \(self.rows.count) 个，未执行清理"
+                        return
+                    }
                     self.inspected=true
+                    self.preferences.set(job.registries.sorted(),forKey:"gitRegistryCache")
+                    let gaps=job.skipped>0 ? " · \(job.skipped) 处未读全":""
+                    self.coverage="\(job.volumes) 个本地卷 · \(job.registries.count) 个仓库 · \(job.missing) 条失效或不可访问登记"+gaps
                     self.rows.sort{ $0.ready != $1.ready ? $0.ready : $0.path<$1.path }
                     let batch=self.candidates
-                    self.status="检查 \(self.rows.count) 个 · 可清理 \(batch.count) 个"
+                    self.status="检查 \(self.rows.count) 个 · 可清理 \(batch.count) 个"+gaps
                     if automatic && !batch.isEmpty {
                         self.perform(batch,model:model,inspector:inspector,automatic:true)
                     } else {
@@ -119,7 +135,11 @@ final class Worktrees: ObservableObject {
                     }
                 }
             } catch {
+                job.cancel()
+                workers.cancelAllOperations()
                 DispatchQueue.main.async {
+                    self.discovery=nil
+                    self.scanning=false
                     self.busy=false
                     self.status="检查失败 · "+error.localizedDescription
                     if automatic {
@@ -135,7 +155,7 @@ final class Worktrees: ObservableObject {
         guard !busy,!model.cleaning,!chosen.isEmpty else {return}
         busy=true
         model.cleaning=true
-        perform(chosen,model:model,inspector:TreeInspector(roots:roots,host:host,cli:cli),automatic:false)
+        perform(chosen,model:model,inspector:TreeInspector(host:host,cli:cli),automatic:false)
     }
 
     private func perform(_ batch:[TreeRow],model:Model,inspector:TreeInspector,automatic:Bool) {
@@ -147,7 +167,7 @@ final class Worktrees: ObservableObject {
             var failures=[String:String]()
             for (index,row) in batch.enumerated() {
                 DispatchQueue.main.async {self.status="复核与清理 \(index+1) / \(batch.count) · "+row.label}
-                let prefix=row.label+" · MR #\(row.proof?.number ?? 0) · "
+                let prefix=row.short+" · "+(row.proof?.label ?? "Git")+" · "
                 do {
                     guard before != nil else {throw Problem("磁盘读数不可用")}
                     let message=try inspector.remove(row)

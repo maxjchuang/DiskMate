@@ -53,7 +53,7 @@ struct Usage {
                 .replacingOccurrences(of:"/System/Volumes/Data/",with:"/",options:.anchored)
                 .replacingOccurrences(of:"/var/",with:"/private/var/",options:.anchored)
                 .replacingOccurrences(of:"/tmp/",with:"/private/tmp/",options:.anchored)
-            guard let base=actionRoot(path) else {continue}
+            let base=actionRoot(path) ?? "/"
             var current=path
             while current.count>base.count && occupied.insert(current.lowercased()).inserted {
                 current=(current as NSString).deletingLastPathComponent
