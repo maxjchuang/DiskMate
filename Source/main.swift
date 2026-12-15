@@ -4,6 +4,7 @@ import UserNotifications
 final class Delegate:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate {
     let model=Model()
     let updates=Updates()
+    let trees=Worktrees()
     var window:NSWindow!
     var item:NSStatusItem!
     var timer:Timer?
@@ -36,12 +37,17 @@ final class Delegate:NSObject,NSApplicationDelegate,UNUserNotificationCenterDele
         window.title=appTitle
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent=true
-        window.contentView=NSHostingView(rootView:Dashboard(model:model))
+        window.contentView=NSHostingView(rootView:Dashboard(model:model,trees:trees))
         window.center()
         window.setFrameAutosaveName("YuLiangMain")
         model.statusChanged={ [weak self] in self?.refresh() }
         model.scan()
-        timer=Timer.scheduledTimer(withTimeInterval:60,repeats:true){[weak self] _ in self?.model.tick(); self?.updates.checkIfDue()}
+        timer=Timer.scheduledTimer(withTimeInterval:60,repeats:true){[weak self] _ in
+            guard let self else {return}
+            self.model.tick()
+            self.updates.checkIfDue()
+            self.trees.runIfDue(self.model)
+        }
         timer?.tolerance=4
         show()
     }

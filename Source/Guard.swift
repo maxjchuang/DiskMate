@@ -61,11 +61,12 @@ struct Usage {
         }
         valid = result.text.contains("\0n/")
     }
+    func contains(_ path:String) -> Bool { occupied.contains(path.lowercased()) }
     func lock(_ t:Target) -> String? {
         if t.action == .view { return nil }
         if !valid { return "无法确认文件占用" }
         if bundles.contains(t.owner) { return "请先退出相关应用" }
-        if occupied.contains(t.path.lowercased()) { return "文件正在使用" }
+        if contains(t.path) { return "文件正在使用" }
         if (t.action == .installer || t.action == .manual) && t.path.lowercased().hasSuffix(".dmg") {
             let mounts=run(["/usr/bin/hdiutil","info","-plist"])
             guard mounts.ok, let data=try? PropertyListSerialization.propertyList(from:Data(mounts.text.utf8),format:nil) as? [String:Any],

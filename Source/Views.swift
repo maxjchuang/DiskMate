@@ -7,7 +7,8 @@ let dim=Color.secondary
 struct Dashboard:View {
     @ObservedObject var model:Model
     @StateObject private var browser=LargeBrowser()
-    @State private var showLarge=CommandLine.arguments.contains("--explore")
+    @ObservedObject var trees:Worktrees
+    @State private var page=CommandLine.arguments.contains("--worktrees") ? 2 : (CommandLine.arguments.contains("--explore") ? 1:0)
     @State private var expanded=false
     @State private var confirm=false
     @State private var history=false
@@ -15,7 +16,9 @@ struct Dashboard:View {
         VStack(spacing:0) {
             header
             Divider()
-            if showLarge {
+            if page==2 {
+                WorktreeView(model:model,trees:trees)
+            } else if page==1 {
                 LargeView(model:model,browser:browser)
                     .onAppear { if !browser.running && browser.items.isEmpty { browser.openLastScan() } }
             } else {
@@ -51,6 +54,14 @@ struct Dashboard:View {
         }
         .animation(.easeOut(duration:0.2),value:model.focus?.id)
         .frame(minWidth:855,minHeight:560)
+        .onChange(of:trees.removedPaths) { _,paths in
+            guard !paths.isEmpty else {return}
+            if browser.running {browser.stop()}
+            browser.relock()
+            browser.details=nil
+            browser.items.removeAll { row in paths.contains{covers($0,row.path) || covers(row.path,$0)} }
+            browser.status="工作树已清理 · 重新扫描可刷新目录占用"
+        }
         .sheet(isPresented:$confirm) { confirmation }
         .sheet(isPresented:$history) { timeline }
         .sheet(item:$model.report) { r in result(r) }
@@ -63,13 +74,14 @@ struct Dashboard:View {
             HStack {
                 Image(systemName:"externaldrive.fill").font(.title2).foregroundStyle(teal)
                 Text("余量").font(.title3.bold())
-                Picker("扫描方式",selection:$showLarge) {
-                    Text("快速清理").tag(false)
-                    Text("大文件与文件夹").tag(true)
-                }.labelsHidden().pickerStyle(.segmented).frame(width:245).disabled(model.cleaning)
+                Picker("扫描方式",selection:$page) {
+                    Text("快速清理").tag(0)
+                    Text("大文件与文件夹").tag(1)
+                    Text("工作树").tag(2)
+                }.labelsHidden().pickerStyle(.segmented).frame(width:325).disabled(model.cleaning)
                 Spacer()
                 Button {history=true} label:{Label("体检记录",systemImage:"clock.arrow.circlepath")}
-                if !showLarge {
+                if page==0 {
                     Button {model.scan()} label:{Label("重新体检",systemImage:"arrow.clockwise")}.disabled(model.scanning || model.cleaning)
                 }
             }
