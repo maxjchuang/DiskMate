@@ -22,6 +22,13 @@ final class SpaceMonitor:ObservableObject {
     private var due=[String:Date]()
     private var loaded=false
 
+    func refreshLark() {
+        queue.async {
+            self.due["lark"] = .distantPast
+            self.schedule("lark",roots:WatchRoot.lark,on:self.lark,seconds:300,force:false)
+        }
+    }
+
     func sample(force:Bool=false) {
         queue.async {
             if !self.loaded {

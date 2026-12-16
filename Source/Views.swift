@@ -20,7 +20,7 @@ struct Dashboard:View {
             header
             Divider()
             if page==4 {
-                TrendsView(monitor:monitor,openEvents:openEvents)
+                TrendsView(monitor:monitor,model:model,openEvents:openEvents)
             } else if page==3 {
                 SessionView(sessions:sessions,model:model)
             } else if page==2 {

@@ -51,6 +51,14 @@ with tempfile.TemporaryDirectory(prefix=".diskmate-test-",dir=Path.home()) as tm
         }
     }
     func unusedCatalog() -> [Target] {''')
+    # Simulate the app lifecycle in this build only. Retain the real lsof checks.
+    policy=source/"LarkCache.swift"
+    swift=policy.read_text()
+    a=swift.index('        if usage.bundles.contains')
+    b=swift.index('        if usage.contains(root)',a)
+    policy.write_text(swift[:a]+'''        if metadata(home+"/running") != nil {return running}
+        if metadata(home+"/restart") != nil && children(root).contains(where:{$0.hasPrefix(".diskmate-")}) {return running}
+'''+swift[b:])
     fixtures=Path(__file__).with_name("Trends.swift").read_text()
     with (source/"LargeItems.swift").open("a") as f:
         f.write("\n"+fixtures)
@@ -131,6 +139,72 @@ with tempfile.TemporaryDirectory(prefix=".diskmate-test-",dir=Path.home()) as tm
         cli("execute","--plan",plan,"--confirm",ok=False)
         for name in ("project","busy","manual","link"):
             assert (home/name/"sample").exists()
+        # Only Chromium cache leaves in matching account profiles may be processed.
+        profile=home/"Library/Caches/LarkShell/iron/users"/account/"profile_main"
+        http=profile/"Cache/Cache_Data"
+        code=profile/"Code Cache/js"
+        def populate(folder):
+            (folder/"index-dir").mkdir(parents=True)
+            for file in ["index","index-dir/the-real-index","0000000000000001_0"]:
+                (folder/file).write_bytes(os.urandom(16384))
+        populate(http)
+        populate(code)
+        other=profile/"Code Cache/other"
+        populate(other)
+        contents={home/"Library"/item:(home/"Library"/item).read_bytes() for item in files}
+        for name in ["Cookies","Local Storage/leveldb/CURRENT","Service Worker/ScriptCache/index",
+                     "Service Worker/CacheStorage/index.txt","IndexedDB/records.db"]:
+            f=home/"Library/Application Support/LarkShell/iron/users"/account/"profile_main"/name
+            f.parent.mkdir(exist_ok=True,parents=True)
+            f.write_bytes(os.urandom(128))
+            contents[f]=f.read_bytes()
+        def assert_protected():
+            assert all(f.read_bytes()==v for f,v in contents.items())
+            assert (other/"index").is_file()
+            assert not list((home/"Library/Caches/LarkShell").glob(".diskmate-*"))
+        (home/"running").touch()
+        assert not any(row["eligible"] for row in tool("lark",{})["candidates"])
+        cli("plan","--ids","lark-http",ok=False)
+        (home/"running").unlink()
+        default=cli("plan","--target","2GB")
+        assert not any(x["id"].startswith("lark-") for x in default["items"])
+        cli("plan","--ids","lark-web",ok=False)
+        options=tool("lark",{})["candidates"]
+        assert {x["id"] for x in options if x["eligible"]}=={"lark-code","lark-http"},options
+        assert account not in json.dumps(options)
+        (http/"attachments").mkdir()
+        cli("plan","--ids","lark-http",ok=False)
+        (http/"attachments").rmdir()
+        link=http/"0000000000000002_0"
+        link.symlink_to(next(iter(contents)))
+        cli("plan","--ids","lark-http",ok=False)
+        link.unlink()
+        os.link(next(iter(contents)),link)
+        cli("plan","--ids","lark-http",ok=False)
+        link.unlink()
+        with (code/"index").open("rb"):
+            cli("plan","--ids","lark-code",ok=False)
+        print("OK running client, protected accounts, hard links, unknown folders and occupied caches")
+        key=tool("plan",{"ids":["lark-http"]})["plan"]
+        (http/"0000000000000001_0").write_bytes(os.urandom(16384))
+        cli("execute","--plan",key,"--confirm",ok=False)
+        assert (http/"index").exists()
+        assert_protected()
+        key=cli("plan","--ids","lark-code")["plan"]
+        (home/"restart").touch()
+        result=cli("execute","--plan",key,"--confirm",ok=False)
+        assert result["results"][0]["ok"] is False and (code/"index").is_file(),result
+        (home/"restart").unlink()
+        assert_protected()
+        key=tool("plan",{"ids":["lark-http"]})["plan"]
+        report=tool("execute",{"plan":key,"confirm":True})
+        assert report["nominalBytes"]==49152 and not http.exists() and code.exists()
+        assert_protected()
+        key=cli("plan","--ids","lark-code")["plan"]
+        cli("execute","--plan",key,"--confirm")
+        assert not code.exists()
+        assert_protected()
+        print("OK changed cache rejection, staged rollback, explicit scoped cleanup and unchanged chats/files")
         server.stdin.close()
         assert server.wait(timeout=5)==0
         print("OK occupancy recheck, stale plan rejection, isolated cleanup, history and replay")

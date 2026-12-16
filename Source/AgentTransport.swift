@@ -21,14 +21,14 @@ enum AgentTransport {
     static let paging=["limit","offset"]
     static let tools=[
         Tool("trends","按 1、24 或 168 小时查询可用空间、虚拟内存、应用写入、内存榜、目录增长与本地自动归因。缺失的采样不能当作零。",["hours"]),
-        Tool("lark","仅按元数据统计飞书网页缓存、聊天数据库、附件及其他资料。不提供删除或解锁。"),
+        Tool("lark","只读统计飞书占用。candidates 单列普通 HTTP 和编译缓存，需明确授权并指定 ID。网页离线存储、聊天和附件受保护。"),
         Tool("status","读取启动盘真实可用字节、总量、虚拟内存和版本。"),
         Tool("scan","并发扫描高频大户，返回清理影响、锁定原因和相对上次体检的增减。full 加入慢速目录，safe 仅核查可重建缓存。",["full","safe"]+paging),
         Tool("large","只读列出上一次完整扫描的大文件和目录。目录含子项，体积不可相加。",paging),
         Tool("analyze","按 scan 返回的 ID 实时重查影响、体积、占用与保护状态。",["id"],["id"]),
         Tool("worktrees","核对已登记的 Git 工作树。bytes 只计可重建依赖。discover 刷新本机登记缓存，measure 实测整树，verify 仅针对一个 ID 并可能联系 MR/PR 服务。",["id","measure","discover","verify"]+paging),
         Tool("sessions","只读分析 Codex 工作目录和会话，不读取对话正文。按 ID 返回标题及关联关系。files 仅列出指定工作目录文件。",["id","days","titles","files"]+paging),
-        Tool("plan","生成十分钟有效的单次清理计划，不清理。默认仅可重建缓存。ids 可指定缓存或已核验的闲置工作树依赖。target 为额外释放字节，minimumFree 为期望可用字节。",["ids","target","minimumFree"]),
+        Tool("plan","生成十分钟有效的单次清理计划，不清理。默认仅可重建缓存。ids 可指定缓存或已核验的闲置工作树依赖。飞书缓存只接受明确授权的 lark-http 或 lark-code ID。target 为额外释放字节，minimumFree 为期望可用字节。",["ids","target","minimumFree"]),
         Tool("execute","仅在用户已授权方案对应范围后传 confirm=true。永久清理计划中的缓存或闲置依赖，执行前复核，失败即停。不可传路径。",["plan","confirm"],["plan","confirm"]),
         Tool("history","读取最近 60 次应用体检空间和最近 20 次 Agent 执行结果。")
     ]
@@ -82,7 +82,8 @@ enum AgentTransport {
                 return info
             }
             return ["items":rows,"measuredAt":agentDate(Date()),"partial":sizes.count<rows.count,
-                    "notice":"仅统计可识别的目录和数据库大小，未知结构归入其他资料。所有项目只读。"]
+                    "candidates":LarkCache.review().map{$0.json},
+                    "notice":"items 为只读汇总。candidates 是普通与脚本缓存的子集，不能重复相加。请先退出飞书，明确授权后再按 ID 规划。"]
         case "status": return try Agent.status()
         case "scan":
             guard !flag("full") || !flag("safe") else {throw Problem("full 和 safe 不能同时使用")}

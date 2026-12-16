@@ -8,6 +8,7 @@ private struct TrendPoint:Identifiable {
 }
 struct TrendsView:View {
     @ObservedObject var monitor:SpaceMonitor
+    @ObservedObject var model:Model
     let openEvents:Bool
     @State private var hours=1
     @State private var section=0
@@ -128,11 +129,11 @@ struct TrendsView:View {
     private func lark(_ rows:[Growth]) -> some View {
         VStack(alignment:.leading,spacing:11) {
             Label("飞书占用分析",systemImage:"lock.shield").font(.headline).foregroundStyle(teal)
-            Text("只统计文件大小。聊天数据库、附件和未识别的本地资料受保护，网页缓存也不会自动删除。")
+            Text("上方可选项已计入普通与脚本缓存。网页资源可能含离线数据，聊天记录和附件始终保留。").font(.callout).foregroundStyle(dim)
             ForEach(WatchRoot.lark,id:\.id) { root in
                 Divider()
                 HStack {
-                    Image(systemName:root.group=="个人数据" ? "lock.fill":"globe").frame(width:21).foregroundStyle(dim)
+                    Image(systemName:root.id=="cache" ? "globe":"lock.fill").frame(width:21).foregroundStyle(dim)
                     if let row=rows.first(where:{$0.root.id==root.id}) {directory(row)}
                     else {Text(root.name); Spacer(); Text("等待采样").foregroundStyle(dim)}
                 }
@@ -183,7 +184,7 @@ struct TrendsView:View {
                     Text("空间趋势").tag(0)
                     Text("飞书分析").tag(1)
                     Text("预警记录").tag(2)
-                }.labelsHidden().pickerStyle(.segmented).frame(width:300)
+                }.labelsHidden().pickerStyle(.segmented).frame(width:300).disabled(model.cleaning)
                 Spacer()
                 Picker("时间范围",selection:$hours) {
                     Text("1 小时").tag(1)
@@ -192,7 +193,7 @@ struct TrendsView:View {
                 }.labelsHidden().pickerStyle(.segmented).frame(width:236)
                 Button {cursor=nil;monitor.sample(force:true)} label:{
                     Label(monitor.sampling ? "采样中":"立即采样",systemImage:"arrow.clockwise")
-                }.disabled(monitor.sampling).help("刷新当前进程和高频目录，慢速目录继续按计划采样")
+                }.disabled(monitor.sampling || model.cleaning).help("刷新当前进程和高频目录，慢速目录继续按计划采样")
             }.padding(.horizontal,20).padding(.vertical,14)
             ScrollView {
                 VStack(alignment:.leading,spacing:14) {
@@ -209,7 +210,10 @@ struct TrendsView:View {
                                      "仅计可观测进程的写入，含覆盖与临时文件。短命进程可能漏记。",amber)
                             }.frame(width:305)
                         }
-                    } else if section==1 {lark(rows)}
+                    } else if section==1 {
+                        LarkCacheView(model:model,monitor:monitor)
+                        lark(rows)
+                    }
                     else {events(now.addingTimeInterval(-Double(hours)*3600))}
                 }.padding(.horizontal,18).padding(.bottom,18)
             }

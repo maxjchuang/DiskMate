@@ -38,6 +38,9 @@ enum AgentPlans {
         if ids.contains(where:{$0.hasPrefix("tree-")}) {
             rows += try Agent.trees(ids:Set(ids)).0
         }
+        if ids.contains(where:{$0.hasPrefix("lark-")}) {
+            rows += LarkCache.review()
+        }
         return try ids.map {id in
             guard let item=rows.first(where:{$0.id==id}),item.eligible else {
                 throw Problem("项目已变化、受保护、占用中或不可执行，已拒绝整份计划")
@@ -48,7 +51,7 @@ enum AgentPlans {
     private static func save(_ data:Data,to file:URL) throws {
         try data.write(to:file,options:.atomic)
     }
-    static func make(_ args:JSONObject) throws -> JSONObject {
+    static func make(_ args:JSONObject,matching reviewed:[AgentItem]?=nil) throws -> JSONObject {
         let ids=args["ids"] as? [String]
         let target=args["target"] as? Int
         let goal=args["minimumFree"] as? Int
@@ -60,6 +63,11 @@ enum AgentPlans {
             if free>=goal {return ["beforeFreeBytes":free,"neededBytes":0,"items":[],"nominalBytes":0,"estimatedShortfallBytes":0,"notice":"已达到可用空间目标"]}
         }
         let rows=try candidates(ids)
+        if let reviewed {
+            guard reviewed.count==rows.count,zip(reviewed,rows).allSatisfy({
+                $0.id==$1.id && $0.fingerprint==$1.fingerprint && $0.bytes==$1.bytes
+            }) else {throw Problem("勾选后缓存已变化，请重新检查")}
+        }
         let before=try Agent.disk().free
         let needed=target.map{Int64($0)} ?? goal.map{max(0,Int64($0)-before)}
         var selected=[AgentItem](),nominal:Int64=0

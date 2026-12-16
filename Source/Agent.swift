@@ -61,7 +61,7 @@ enum Agent {
         let d=try disk()
         return ["version":appVersion,"freeBytes":d.free,"totalBytes":d.total,"vmBytes":d.vm,
                 "measuredAt":agentDate(Date()),"planLifetimeSeconds":600,
-                "allowed":["rebuildableCache","idleDependenciesByID"]]
+                "allowed":["rebuildableCache","idleDependenciesByID","larkBrowserCacheByID"]]
     }
 
     static func caches(full:Bool=false, ids:Set<String>?=nil, safeOnly:Bool=false) -> [AgentItem] {
