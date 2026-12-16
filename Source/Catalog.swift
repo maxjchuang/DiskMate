@@ -4,7 +4,8 @@ import AppKit
 let fm = FileManager.default
 let home = fm.homeDirectoryForCurrentUser.path
 let GB: Int64 = 1_000_000_000
-let appTitle = "余量"
+let appTitle = "DiskMate"
+let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
 func amount(_ n: Int64, signed: Bool = false) -> String {
     let value = abs(Double(n))
     let prefix = n < 0 ? "−" : (signed && n > 0 ? "+" : "")

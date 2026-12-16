@@ -160,7 +160,7 @@ func readTarget(_ t:Target) -> Reading {
 
 // Only the explicitly selected cache and a fresh private scratch space are writable.
 func restricted(_ args:[String], target:String?, env:[String:String]=[:]) throws -> Output {
-    let tmp=fm.temporaryDirectory.appendingPathComponent("YuLiang-"+UUID().uuidString)
+    let tmp=fm.temporaryDirectory.appendingPathComponent("DiskMate-"+UUID().uuidString)
     try fm.createDirectory(at:tmp,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
     defer { try? fm.removeItem(at:tmp) }
     let scratch=tmp.resolvingSymlinksInPath().path

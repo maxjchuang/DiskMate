@@ -31,7 +31,7 @@ final class SessionServer {
         process.standardError=FileHandle.nullDevice
         try process.run()
         do {
-            let info=try call("initialize",["clientInfo":["name":"yuliang","version":"1.5.0"],
+            let info=try call("initialize",["clientInfo":["name":appTitle.lowercased(),"version":appVersion],
                                             "capabilities":["experimentalApi":true]])
             guard info["codexHome"] as? String == root.path else {throw Problem("Codex 数据目录不匹配")}
             try send(["method":"initialized","params":[String:String]()])

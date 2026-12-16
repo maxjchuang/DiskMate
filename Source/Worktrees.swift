@@ -81,7 +81,7 @@ final class Worktrees: ObservableObject {
     var idleChosen:[IdleRow] {idleRows.filter{$0.ready && idleSelected.contains($0.path)}}
     var idleCandidates:[IdleRow] {idleRows.filter{$0.ready}}
     private var lastRun:Date
-    private let queue=DispatchQueue(label:"YuLiang.Worktrees",qos:.utility)
+    private let queue=DispatchQueue(label:"DiskMate.Worktrees",qos:.utility)
     private let cli:String?
     var candidates:[TreeRow] {rows.filter{$0.ready}}
     var chosen:[TreeRow] {rows.filter{$0.ready && selected.contains($0.path)}}
@@ -276,7 +276,7 @@ final class Worktrees: ObservableObject {
                 if let change {self.status+=" · 可用空间 "+amount(change,signed:true)}
                 if automatic {
                     let note=UNMutableNotificationContent()
-                    note.title="余量 · 工作树自动清理"
+                    note.title="\(appTitle) · 工作树自动清理"
                     note.body=self.status
                     UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:"worktrees",content:note,trigger:nil)) {_ in}
                 }
@@ -444,7 +444,7 @@ extension Worktrees {
                 for row in batch where self.rows.contains(where:{$0.path==row.path}) {self.measure(row.path)}
                 if automatic {
                     let note=UNMutableNotificationContent()
-                    note.title="余量 · 闲置依赖清理"
+                    note.title="\(appTitle) · 闲置依赖清理"
                     note.body=self.idleStatus
                     UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:"idle-caches",content:note,trigger:nil)) {_ in}
                 }

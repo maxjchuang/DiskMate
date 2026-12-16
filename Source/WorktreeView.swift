@@ -238,7 +238,7 @@ struct WorktreeView:View {
         VStack(alignment:.leading,spacing:15) {
             Text(auto ? "开启工作树自动清理？":"移除 \(trees.chosen.count) 个工作树？").font(.title2.bold())
             if auto {
-                Text("开启后立即检查一次。此后余量在后台运行时，每隔 24 小时自动发现本地可写磁盘上的工作树，包括新仓库与已挂载的外接磁盘。")
+                Text("开启后立即检查一次。此后 \(appTitle) 在后台运行时，每隔 24 小时自动发现本地可写磁盘上的工作树，包括新仓库与已挂载的外接磁盘。")
             }
             if !auto {
                 Text("目录占用 "+trees.selectedSize(trees.chosen)+"，独占空间 "+trees.selectedSize(trees.chosen,exclusive:true))
@@ -258,7 +258,7 @@ struct WorktreeView:View {
                     }
                 }.frame(maxWidth:.infinity,alignment:.leading)
             }.frame(maxHeight:190)
-            Text("余量会复核 MR、PR 或 Git 合并提交，以及当前文件状态。通过检查后，Git 会直接移除工作树、其中的依赖及构建缓存，并删除对应的本地分支。操作不经过废纸篓。")
+            Text("\(appTitle) 会复核 MR、PR 或 Git 合并提交，以及当前文件状态。通过检查后，Git 会直接移除工作树、其中的依赖及构建缓存，并删除对应的本地分支。操作不经过废纸篓。")
                 .fixedSize(horizontal:false,vertical:true)
             HStack {
                 Spacer()

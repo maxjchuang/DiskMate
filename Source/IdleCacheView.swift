@@ -133,7 +133,7 @@ struct IdleCacheView:View {
         VStack(alignment:.leading,spacing:15) {
             Text(auto ? "每天自动清理闲置依赖？":"清理所选工作树里的缓存？").font(.title2.bold())
             if auto {
-                Text("立即检查一次，此后余量在后台运行时每隔 24 小时检查所有本地 Git 工作树，包含新建工作树和已挂载的本地外接磁盘。")
+                Text("立即检查一次，此后 \(appTitle) 在后台运行时每隔 24 小时检查所有本地 Git 工作树，包含新建工作树和已挂载的本地外接磁盘。")
             } else {
                 ScrollView {
                     VStack(alignment:.leading,spacing:10) {

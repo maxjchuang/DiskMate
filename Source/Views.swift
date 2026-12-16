@@ -76,7 +76,7 @@ struct Dashboard:View {
         .sheet(isPresented:$confirm) { confirmation }
         .sheet(isPresented:$history) { timeline }
         .sheet(item:$model.report) { r in result(r) }
-        .alert("余量",isPresented:Binding(get:{model.failure != nil},set:{if !$0 {model.failure=nil}})) {
+        .alert(appTitle,isPresented:Binding(get:{model.failure != nil},set:{if !$0 {model.failure=nil}})) {
             Button("知道了"){ model.failure=nil }
         } message:{ Text(model.failure ?? "") }
     }
@@ -84,7 +84,7 @@ struct Dashboard:View {
         VStack(alignment:.leading,spacing:14) {
             HStack {
                 Image(systemName:"externaldrive.fill").font(.title2).foregroundStyle(teal)
-                Text("余量").font(.title3.bold())
+                Text(appTitle).font(.title3.bold())
                 Picker("扫描方式",selection:$page) {
                     Text("快速清理").tag(0)
                     Text("大文件与文件夹").tag(1)

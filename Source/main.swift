@@ -25,12 +25,12 @@ final class Delegate:NSObject,NSApplicationDelegate,UNUserNotificationCenterDele
         menu.addItem(reading)
         menu.addItem(alertLine)
         menu.addItem(.separator())
-        menu.addItem(withTitle:"打开余量",action:#selector(show),keyEquivalent:"o").target=self
+        menu.addItem(withTitle:"打开 \(appTitle)",action:#selector(show),keyEquivalent:"o").target=self
         menu.addItem(withTitle:"重新体检",action:#selector(rescan),keyEquivalent:"r").target=self
         menu.addItem(.separator())
         updates.attach(to:menu)
         menu.addItem(.separator())
-        menu.addItem(withTitle:"退出余量",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+        menu.addItem(withTitle:"退出 \(appTitle)",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
         item.menu=menu
         window=NSWindow(contentRect:NSRect(x:0,y:0,width:975,height:740),styleMask:[.titled,.closable,.resizable,.miniaturizable,.fullSizeContentView],backing:.buffered,defer:false)
         window.isReleasedWhenClosed=false
@@ -58,7 +58,7 @@ final class Delegate:NSObject,NSApplicationDelegate,UNUserNotificationCenterDele
         item.button?.font=NSFont.monospacedDigitSystemFont(ofSize:12,weight:.medium)
         item.button?.image=NSImage(systemSymbolName:warning == nil ? "externaldrive" : "exclamationmark.triangle.fill",accessibilityDescription:"可用空间")
         item.button?.imagePosition = .imageLeading
-        item.button?.toolTip=warning ?? "余量 · 磁盘监控中"
+        item.button?.toolTip=warning ?? "\(appTitle) · 磁盘监控中"
         reading.title="Macintosh HD · "+free+" 可用"
         alertLine.title=warning ?? "磁盘水位正常"
     }

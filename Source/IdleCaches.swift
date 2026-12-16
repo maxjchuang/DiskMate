@@ -174,7 +174,7 @@ struct IdlePolicy {
         }
         try requireIdle(tree,usage:Usage())
         guard try inspector.linkedTree(tree.path)==tree else {throw Problem("工作树登记已变化")}
-        let staging=tree.path+"/.yuliang-deps-"+UUID().uuidString
+        let staging=tree.path+"/.diskmate-deps-"+UUID().uuidString
         guard mkdir(staging,0o700)==0 else {throw Problem("无法暂存依赖目录")}
         var moved=[(source:String,temporary:String)]()
         do {

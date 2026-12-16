@@ -66,7 +66,7 @@ final class Model:ObservableObject {
             lastAlert=now
             warningText=message
             let note=UNMutableNotificationContent()
-            note.title="余量 · "+message
+            note.title="\(appTitle) · "+message
             note.body="当前可用 "+amount(d.free)+(d.vm>=0 ? "，虚拟内存 "+amount(d.vm)+"。" : "。")
             UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:"disk",content:note,trigger:nil),withCompletionHandler:nil)
         }

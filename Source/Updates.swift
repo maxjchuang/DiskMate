@@ -15,9 +15,10 @@ struct Release: Decodable {
 }
 
 final class Updates: NSObject {
-    static let page = URL(string: "https://github.com/maxjchuang/YuLiang/releases/latest")!
-    private let api = URL(string: "https://api.github.com/repos/maxjchuang/YuLiang/releases/latest")!
-    private let installed = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
+    private static let repoPath = "/maxjchuang/DiskMate"
+    static let page = URL(string: "https://github.com"+repoPath+"/releases/latest")!
+    private let api = URL(string: "https://api.github.com/repos"+Updates.repoPath+"/releases/latest")!
+    private let installed = appVersion
     private let defaults = UserDefaults.standard
     private let item = NSMenuItem()
     private var checking = false
@@ -59,7 +60,7 @@ final class Updates: NSObject {
         defaults.set(Date(),forKey:"lastReleaseQuery")
         defaults.set(installed,forKey:"checkedBuild")
         var request = URLRequest(url:api,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:15)
-        request.setValue("YuLiang/"+installed,forHTTPHeaderField:"User-Agent")
+        request.setValue(appTitle+"/"+installed,forHTTPHeaderField:"User-Agent")
         request.setValue("application/vnd.github+json",forHTTPHeaderField:"Accept")
         let session = URLSession(configuration:.ephemeral)
         session.dataTask(with:request) { data,response,_ in
@@ -83,7 +84,7 @@ final class Updates: NSObject {
         session.dataTask(with:request) { _,response,_ in
             guard let http = response as? HTTPURLResponse, http.statusCode == 200,
                   let url = http.url, url.scheme == "https", url.host == "github.com",
-                  url.deletingLastPathComponent().path == "/maxjchuang/YuLiang/releases/tag" else {
+                  url.deletingLastPathComponent().path == repoPath+"/releases/tag" else {
                 completion(nil)
                 return
             }
@@ -106,7 +107,7 @@ final class Updates: NSObject {
                 message = "发现 "+release.tag_name+"，可在发布页查看变更并下载。"
                 if !manual && defaults.string(forKey:"announcedVersion") != release.tag_name {
                     let note = UNMutableNotificationContent()
-                    note.title = "余量有新版本"
+                    note.title = "\(appTitle) 有新版本"
                     note.body = message
                     UNUserNotificationCenter.current().add(UNNotificationRequest(identifier:"release",content:note,trigger:nil)) { error in
                         if error == nil { self.defaults.set(release.tag_name,forKey:"announcedVersion") }
@@ -117,7 +118,7 @@ final class Updates: NSObject {
         guard manual else { return }
         NSApp.activate(ignoringOtherApps:true)
         let alert = NSAlert()
-        alert.messageText = "余量 v"+installed
+        alert.messageText = appTitle+" v"+installed
         alert.informativeText = message
         alert.addButton(withTitle:"好")
         alert.addButton(withTitle:"查看发布页")
