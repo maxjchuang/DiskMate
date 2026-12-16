@@ -92,11 +92,15 @@ struct Dashboard:View {
                     Text("Codex 会话").tag(3)
                 }.labelsHidden().pickerStyle(.segmented).frame(width:428).disabled(model.cleaning)
                 Spacer()
+                if page==3,let disk=model.disk {
+                    Text(amount(disk.free)+" 可用").fontWeight(.medium).foregroundStyle(disk.free<25*GB ? amber:teal)
+                }
                 Button {history=true} label:{Label("体检记录",systemImage:"clock.arrow.circlepath")}
                 if page==0 {
                     Button {model.scan()} label:{Label("重新体检",systemImage:"arrow.clockwise")}.disabled(model.scanning || model.cleaning)
                 }
             }
+            if page != 3 {
             if let d=model.disk {
                 let ratio=Double(d.free)/Double(d.total)
                 HStack(alignment:.firstTextBaseline,spacing:9) {
@@ -116,6 +120,7 @@ struct Dashboard:View {
                     Label(msg,systemImage:"exclamationmark.triangle.fill").font(.callout).foregroundStyle(amber)
                 }
             } else { Text("磁盘读数暂不可用") }
+            }
         }.padding(.horizontal,26).padding(.top,12).padding(.bottom,18).background(paper)
     }
     func group(_ title:String,icon:String,tint:Color,rows:[Target]) -> some View {

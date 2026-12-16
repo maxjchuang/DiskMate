@@ -12,6 +12,6 @@ cp Info.plist "$bundle/Contents/"
 clang -target arm64-apple-macosx14.0 -O2 -c Measure.c -o "$build_dir/Measure.o"
 clang -target arm64-apple-macosx14.0 -O2 -c GitDiscovery.c -o "$build_dir/GitDiscovery.o"
 clang++ -std=c++17 -target arm64-apple-macosx14.0 -O2 -c CheckoutSize.cpp -o "$build_dir/CheckoutSize.o"
-swiftc -target arm64-apple-macosx14.0 -O -whole-module-optimization -import-objc-header Measure.h Catalog.swift Guard.swift Model.swift LargeItems.swift LargeView.swift Views.swift Updates.swift GitDiscovery.swift WorktreeGit.swift TreeImpact.swift Worktrees.swift WorktreeView.swift IdleCaches.swift IdleCacheView.swift SessionIndex.swift SessionCleanup.swift SessionView.swift main.swift "$build_dir/Measure.o" "$build_dir/GitDiscovery.o" "$build_dir/CheckoutSize.o" -lc++ -o "$bundle/Contents/MacOS/YuLiang"
+swiftc -target arm64-apple-macosx14.0 -O -whole-module-optimization -import-objc-header Measure.h Catalog.swift Guard.swift Model.swift LargeItems.swift LargeView.swift Views.swift Updates.swift GitDiscovery.swift WorktreeGit.swift TreeImpact.swift Worktrees.swift WorktreeView.swift IdleCaches.swift IdleCacheView.swift SessionIndex.swift SessionGraph.swift SessionImpactView.swift SessionCleanup.swift SessionView.swift main.swift "$build_dir/Measure.o" "$build_dir/GitDiscovery.o" "$build_dir/CheckoutSize.o" -lc++ -o "$bundle/Contents/MacOS/YuLiang"
 if [[ -f YuLiang.icns ]]; then cp YuLiang.icns "$bundle/Contents/Resources/"; fi
 codesign --force --sign - "$bundle"

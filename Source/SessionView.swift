@@ -6,7 +6,21 @@ struct SessionView:View {
     @State private var search=""
     @State private var scope=0
     @State private var onlyFree=false
-    @State private var detail:SessionItem?
+    @State private var sharedOnly=false
+    @State private var priorDays=30
+    private var sharedCount:Int {
+        sessions.inventory.rows.filter{$0.part == .scratch && sessions.inventory.graph.sharedIDs($0).count>1}.count
+    }
+    private func sharedFilter(_ enabled:Bool) {
+        sharedOnly=enabled
+        if enabled {
+            priorDays=sessions.days
+            sessions.days=0
+            search=""
+            onlyFree=false
+        } else {sessions.days=priorDays}
+    }
+    @State private var focusedID:String?
     @State private var challenge:SessionItem?
     @State private var review=false
     @State private var breakdown=false
@@ -14,8 +28,9 @@ struct SessionView:View {
     var filtered:[SessionItem] {
         sessions.idle.filter { row in
             (!onlyFree || sessions.reason(row)==nil) &&
+            (!sharedOnly || sessions.inventory.graph.sharedIDs(row).count>1) &&
             (scope==0 || sessions.part == .scratch || row.archived==(scope==2)) &&
-            (search.isEmpty || [row.title,row.cwd,row.path,row.id].contains{$0.localizedCaseInsensitiveContains(search)})
+            sessions.inventory.graph.matches(row,search)
         }
     }
     private var scratch:Bool {sessions.part == .scratch}
@@ -23,7 +38,8 @@ struct SessionView:View {
         let rows=sessions.inventory.rows.filter{$0.part==part && $0.days>=sessions.days}
         let size=rows.reduce(Int64(0)){$0+$1.bytes}
         return Button {
-            sessions.part=part
+            if sharedOnly {sharedFilter(false)}
+            if sessions.part != part {sessions.part=part}
             search=""
             scope=0
             onlyFree=false
@@ -53,7 +69,11 @@ struct SessionView:View {
                     Picker("闲置",selection:$sessions.days) {
                         Text("全部").tag(0)
                         ForEach([7,14,30,60,90,180],id:\.self){d in Text("≥ \(d) 天").tag(d)}
-                    }.frame(width:137)
+                    }.frame(width:137).disabled(sharedOnly)
+                    if scratch && sharedCount>0 {
+                        Toggle("多会话共用（\(sharedCount)）",isOn:Binding(get:{sharedOnly},set:sharedFilter))
+                            .help("查看全部闲置时长的共享任务目录。切换筛选会重新上锁。")
+                    }
                     if !scratch {
                         Picker("归档状态",selection:$scope) {
                             Text("全部").tag(0)
@@ -63,7 +83,7 @@ struct SessionView:View {
                     }
                     Toggle("仅可解锁",isOn:$onlyFree)
                     Spacer()
-                    TextField("搜索会话、路径或 ID",text:$search).textFieldStyle(.roundedBorder).frame(maxWidth:230)
+                    TextField("搜索标题、关联会话、路径或 ID",text:$search).textFieldStyle(.roundedBorder).frame(maxWidth:230)
                 }
                 HStack {
                     Text(scratch ? "只将 work 移入废纸篓，保留对话和 outputs 成品。" : "会话记录将通过 Codex 永久删除。含子会话的记录已锁定。")
@@ -80,15 +100,25 @@ struct SessionView:View {
                     Text(sessions.busy || sessions.inventory.rows.isEmpty ? sessions.status:"没有符合条件的项目")
                 }.foregroundStyle(dim).frame(maxWidth:.infinity,maxHeight:.infinity)
             } else {
-                ScrollView {
-                    LazyVStack(spacing:0) {
-                        ForEach(rows) { row in
-                            line(row).padding(.horizontal,22).padding(.vertical,10)
-                                .background(sessions.selected.contains(row.id) ? teal.opacity(0.08):Color.clear)
-                            Divider().padding(.leading,55)
-                        }
+                let focus=rows.first(where:{$0.id==focusedID}) ?? rows[0]
+                GeometryReader { box in
+                    HStack(spacing:0) {
+                        ScrollView {
+                            LazyVStack(spacing:0) {
+                                ForEach(rows) { row in
+                                    line(row).padding(.horizontal,15).padding(.vertical,11)
+                                        .background(focus.id==row.id ? teal.opacity(0.1):Color.clear)
+                                        .overlay(alignment:.leading){if focus.id==row.id {Rectangle().fill(teal).frame(width:3)}}
+                                    Divider().padding(.leading,48)
+                                }
+                            }
+                        }.background(paper).id(sessions.part.rawValue+String(sessions.days)+search)
+                        Divider()
+                        SessionInspector(root:focus,sessions:sessions,onUnlock:{challenge=$0})
+                            .id(focus.id).frame(width:min(525,max(357,box.size.width*0.42)))
+                            .disabled(sessions.busy || model.cleaning)
                     }
-                }.background(paper).id(sessions.part.rawValue+String(sessions.days))
+                }
             }
             Divider()
             HStack(spacing:12) {
@@ -106,7 +136,16 @@ struct SessionView:View {
             }.padding(16).background(paper)
         }
         .onAppear {if !sessions.loaded {sessions.scan()}}
-        .sheet(item:$detail) {item in information(item)}
+        .onChange(of:sessions.loaded) { _,ready in
+            if ready && scratch && sharedCount>0 && CommandLine.arguments.contains("--shared-sessions") {
+                sharedFilter(true)
+            }
+        }
+        .onChange(of:sharedCount) {_,count in
+            if count==0 && sharedOnly {sharedFilter(false)}
+        }
+        .onChange(of:sessions.part) {_,_ in focusedID=nil}
+        .onChange(of:sessions.days) {_,_ in focusedID=nil}
         .sheet(item:$challenge) {item in unlockSheet(item)}
         .sheet(isPresented:$review) {reviewSheet}
         .sheet(isPresented:$breakdown) {storageSheet}
@@ -116,62 +155,48 @@ struct SessionView:View {
         let reason=sessions.reason(item)
         let unlocked=sessions.unlocked.contains(item.id)
         let checked=sessions.selected.contains(item.id)
-        return HStack(spacing:13) {
+        let graph=sessions.inventory.graph
+        return HStack(spacing:10) {
             Button {
-                if reason != nil {detail=item}
-                else if !unlocked {challenge=item}
+                focusedID=item.id
+                guard reason==nil else {return}
+                if !unlocked {challenge=item}
                 else if !sessions.selected.insert(item.id).inserted {sessions.selected.remove(item.id)}
             } label:{
                 Image(systemName:reason != nil ? "lock.shield.fill":(!unlocked ? "lock.fill":(checked ? "checkmark.square.fill":"square")))
                     .foregroundStyle(reason != nil ? dim:(!unlocked ? amber:teal)).font(.system(size:16))
-                    .frame(width:21,height:30).contentShape(Rectangle())
+                    .frame(width:21,height:32).contentShape(Rectangle())
             }.buttonStyle(.plain).help(reason ?? (unlocked ? "勾选或取消":"临时解锁"))
-            Button {detail=item} label:{
-                HStack(spacing:10) {
-                    VStack(alignment:.leading,spacing:5) {
-                        Text(item.title).fontWeight(.medium).lineLimit(1)
-                        Text(scratch ? item.short:item.detail+" · "+(item.cwd as NSString).lastPathComponent)
-                            .foregroundStyle(dim).font(.caption).lineLimit(1).truncationMode(.middle)
-                    }.frame(maxWidth:.infinity,alignment:.leading)
-                    VStack(alignment:.trailing,spacing:4) {
-                        Text("闲置 \(item.days) 天")
-                        Text(reason ?? (unlocked ? "已解锁":(scratch ? "\(item.ids.count) 个会话 · 点击锁头":"点击锁头解锁")))
-                            .font(.caption).foregroundStyle(reason != nil ? dim:(unlocked ? teal:amber))
-                    }.lineLimit(1).frame(width:205,alignment:.trailing)
-                    Text(amount(item.bytes)).fontWeight(.semibold).monospacedDigit().frame(width:100,alignment:.trailing)
-                    Image(systemName:"chevron.right").foregroundStyle(.tertiary)
+            Button {focusedID=item.id} label:{
+                VStack(alignment:.leading,spacing:6) {
+                    HStack(alignment:.top) {
+                        Text(graph.title(for:item)).fontWeight(.semibold).lineLimit(2).multilineTextAlignment(.leading)
+                            .frame(maxWidth:.infinity,alignment:.leading)
+                        Text(amount(item.bytes)).monospacedDigit().fontWeight(.semibold).fixedSize()
+                    }
+                    HStack {
+                        Text(graph.relationLabel(item)).foregroundStyle(teal).lineLimit(1)
+                        Spacer()
+                        Text("闲置 \(item.days) 天").foregroundStyle(dim)
+                    }.font(.caption)
+                    HStack {
+                        Text(reason ?? (scratch ? "移入废纸篓 · 保留对话":"永久删除会话")).foregroundStyle(reason == nil ? amber:dim)
+                            .lineLimit(1)
+                        Spacer()
+                        Text(scratch ? item.title:item.detail).lineLimit(1).truncationMode(.middle)
+                            .foregroundStyle(dim).frame(maxWidth:162,alignment:.trailing)
+                    }.font(.caption)
                 }.contentShape(Rectangle())
-            }.buttonStyle(.plain)
+            }.buttonStyle(.plain).help(graph.title(for:item))
         }.disabled(sessions.busy || model.cleaning)
-    }
-
-    private func information(_ item:SessionItem) -> some View {
-        VStack(alignment:.leading,spacing:14) {
-            Text(item.title).font(.title3.bold()).lineLimit(3).textSelection(.enabled)
-            Text(amount(item.bytes)+" · "+item.detail)
-            Text("最近活动  "+item.date.formatted(date:.abbreviated,time:.shortened)).foregroundStyle(dim)
-            Text(item.path).font(.system(.callout,design:.monospaced)).textSelection(.enabled)
-            if !scratch {Text("工作目录  "+item.cwd).textSelection(.enabled)}
-            if let reason=sessions.reason(item) {Label(reason,systemImage:"lock.fill").foregroundStyle(amber)}
-            if item.children>0 && !scratch {Text("删除父会话可能连带删除子会话。请逐条核对后再处理。")}
-            HStack {
-                Button("在访达中显示"){NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:item.path)])}
-                Spacer()
-                if sessions.unlocked.contains(item.id) {
-                    Button("重新上锁"){sessions.unlocked.remove(item.id);sessions.selected.remove(item.id);detail=nil}
-                }
-                Button("完成"){detail=nil}.keyboardShortcut(.cancelAction)
-            }
-        }.padding(24).frame(width:530)
     }
 
     private func unlockSheet(_ item:SessionItem) -> some View {
         VStack(alignment:.leading,spacing:15) {
             Label("临时解锁"+item.part.rawValue+"？",systemImage:"lock.open").font(.title2.bold()).foregroundStyle(amber)
-            Text(item.title).fontWeight(.semibold).lineLimit(3)
-            Text(item.path).font(.callout).textSelection(.enabled)
-            Text(scratch ? "该目录关联 \(item.ids.count) 个会话，可能包含中间数据和手写脚本。复核后会将整个 work 目录移入废纸篓。" : "复核后将通过 Codex 永久删除这条对话及其历史，无法从废纸篓找回。")
-                .fixedSize(horizontal:false,vertical:true)
+            ScrollView {
+                SessionReviewItem(item:item,graph:sessions.inventory.graph)
+            }.frame(maxHeight:300)
             Text("解锁后还需手动勾选和复核。").foregroundStyle(dim)
             HStack {
                 Spacer()
@@ -188,12 +213,12 @@ struct SessionView:View {
             ScrollView {
                 VStack(alignment:.leading,spacing:10) {
                     ForEach(sessions.chosen) { row in
-                        Text(row.title+" · "+amount(row.bytes)).fontWeight(.semibold).lineLimit(3)
-                        Text(row.path).textSelection(.enabled).font(.callout)
+                        SessionReviewItem(item:row,graph:sessions.inventory.graph)
+                        Button("从本次清理中移除"){sessions.selected.remove(row.id)}.buttonStyle(.link)
                         Divider()
                     }
                 }.frame(maxWidth:.infinity,alignment:.leading)
-            }.frame(maxHeight:265)
+            }.frame(maxHeight:330)
             HStack {
                 Text("\(sessions.chosen.count) 项 · "+amount(sessions.bytes))
                 Spacer()

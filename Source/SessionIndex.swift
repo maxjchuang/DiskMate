@@ -83,6 +83,7 @@ struct SessionItem:Identifiable,Equatable {
     }
 }
 struct SessionInventory {
+    var graph=SessionGraph()
     var rows=[SessionItem]()
     var history:Int64=0
     var backups:Int64=0
@@ -194,6 +195,13 @@ struct SessionIndex {
                    max(created_at,updated_at,recency_at,coalesce(archived_at,0)),archived,coalesce(is_pinned,0),coalesce(daybreak_enabled,0)
             FROM threads
             """)
+        if only==nil {
+            let catalog=root.appendingPathComponent("sqlite/codex.db")
+            let titles=(try? SessionDB(catalog).rows("SELECT thread_id,substr(display_title,1,220) FROM local_thread_catalog WHERE host_id='local'")) ?? []
+            let agents=(try? state.rows("SELECT id,agent_nickname FROM threads WHERE agent_nickname IS NOT NULL")) ?? []
+            let attachments=(try? state.rows("SELECT thread_id,attachment_type FROM thread_attachments")) ?? []
+            inventory.graph.build(metadata:all,edges:edges,titles:titles,agents:agents,attachments:attachments,project:projectRoot)
+        }
         let allowedRoots=[root.appendingPathComponent("sessions").path,root.appendingPathComponent("archived_sessions").path]
         var active=Set<String>()
         for r in all {
@@ -243,7 +251,13 @@ struct SessionIndex {
             guard let file=metadata(work),file.st_mode & S_IFMT == S_IFDIR,
                   file.st_uid==getuid(),URL(fileURLWithPath:work).resolvingSymlinksInPath().path==work else {continue}
             let measured=measureTree(work,Int32(InspectWorkspace))
-            if only==nil {inventory.outputBytes+=measureTree(project+"/outputs",0).bytes}
+            if only==nil {
+                let output=measureTree(project+"/outputs",0)
+                inventory.outputBytes+=output.bytes
+                inventory.graph.folders[project]=FolderImpact(
+                    work:.init(files:measured.files,bytes:measured.bytes,incomplete:measured.incomplete != 0),
+                    output:.init(files:output.files,bytes:output.bytes,incomplete:output.incomplete != 0))
+            }
             guard measured.bytes>0 else {continue}
             let ids=group.map{$0.id}.sorted()
             let last=max(group.map{$0.last}.max() ?? 0,Int64(file.st_mtimespec.tv_sec),measured.latestWrite)
@@ -266,6 +280,7 @@ struct SessionIndex {
             inventory.generated=measureTree(root.path+"/generated_images",0).bytes+measureTree(root.path+"/attachments",0).bytes
         }
         inventory.rows.sort{$0.bytes>$1.bytes}
+        if only==nil {inventory.graph.finish(inventory.rows)}
         return inventory
     }
 }
