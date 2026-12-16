@@ -17,6 +17,32 @@ struct IdleCacheView:View {
         }
     }
     var body:some View {
+        HStack(spacing:0) {
+            cacheList
+            if let row=detail {
+                Divider()
+                ScrollView {
+                    VStack(alignment:.leading,spacing:12) {
+                        HStack {
+                            Text(row.label).font(.headline).lineLimit(2)
+                            Spacer()
+                            Button("收起"){detail=nil}
+                        }
+                        GitLookupView(path:row.path).id(row.path)
+                        Text(row.path).font(.caption.monospaced()).textSelection(.enabled)
+                        if let last=row.last {Text("缓存核查活动时间 "+Date(timeIntervalSince1970:Double(last)).formatted(date:.abbreviated,time:.shortened))}
+                        if let reason=row.reason {Text(reason).foregroundStyle(amber)}
+                        else {
+                            folderList(row)
+                            Text("缓存清理后，需重装依赖或重新运行测试。").foregroundStyle(dim)
+                        }
+                        Button("在访达中显示"){NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:row.path)])}
+                    }.padding(14).frame(maxWidth:.infinity,alignment:.leading)
+                }.frame(width:325).background(paper)
+            }
+        }.onChange(of:trees.idleScanning){_,running in if running {detail=nil}}
+    }
+    private var cacheList:some View {
         VStack(spacing:0) {
             HStack(spacing:14) {
                 Toggle("每天自动清缓存",isOn:Binding(get:{trees.idleEnabled},set:{value in
@@ -62,17 +88,17 @@ struct IdleCacheView:View {
                                     Toggle("",isOn:Binding(get:{trees.idleSelected.contains(row.id)},set:{on in
                                         if on {trees.idleSelected.insert(row.id)} else {trees.idleSelected.remove(row.id)}
                                     })).labelsHidden().toggleStyle(.checkbox).disabled(locked)
-                                } else { Image(systemName:"lock.fill").frame(width:16).foregroundStyle(dim) }
+                                } else { Color.clear.frame(width:16,height:16) }
                                 Button {detail=row} label:{
                                     HStack {
                                         VStack(alignment:.leading,spacing:4) {
                                             Text(row.label).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                                            Text(row.short).font(.caption).foregroundStyle(dim).lineLimit(1).truncationMode(.middle)
+                                            Text(row.tree?.branch ?? row.short).font(.caption).foregroundStyle(dim).lineLimit(1).truncationMode(.middle)
                                         }.frame(maxWidth:.infinity,alignment:.leading)
-                                        Text(row.age).foregroundStyle(dim).frame(width:105,alignment:.trailing)
+                                        Text(row.age).foregroundStyle(dim).frame(width:detail==nil ? 105:78,alignment:.trailing)
                                         Text(row.reason ?? "\(row.folders.count) 个缓存目录").foregroundStyle(row.ready ? teal:dim)
-                                            .font(.callout).lineLimit(2).frame(width:206,alignment:.trailing)
-                                        Text(row.ready ? amount(row.bytes):"—").monospacedDigit().fontWeight(.medium).frame(width:106,alignment:.trailing)
+                                            .font(.callout).lineLimit(2).frame(width:detail==nil ? 206:128,alignment:.trailing)
+                                        Text(row.ready ? amount(row.bytes):"—").monospacedDigit().fontWeight(.medium).frame(width:detail==nil ? 106:76,alignment:.trailing)
                                         Image(systemName:"chevron.right").foregroundStyle(.tertiary)
                                     }.contentShape(Rectangle())
                                 }.buttonStyle(.plain)
@@ -95,26 +121,6 @@ struct IdleCacheView:View {
             }.padding(16).background(paper)
         }
         .onAppear {if !trees.idleInspected && !locked {trees.scanIdle(model)}}
-        .sheet(item:$detail){row in
-            VStack(alignment:.leading,spacing:14) {
-                Text(row.label).font(.title3.bold())
-                Text(row.path).textSelection(.enabled)
-                if let tree=row.tree { Text(tree.branch ?? "游离 HEAD").foregroundStyle(dim) }
-                if let last=row.last {
-                    Text("最近活动记录  "+Date(timeIntervalSince1970:Double(last)).formatted(date:.abbreviated,time:.shortened))
-                }
-                if let reason=row.reason {Text(reason).foregroundStyle(amber)}
-                else {
-                    ScrollView { folderList(row) }.frame(maxHeight:235)
-                    Text("缓存清理后，需重装依赖或重新运行测试。").foregroundStyle(dim)
-                }
-                HStack {
-                    Button("在访达中显示"){NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:row.path)])}
-                    Spacer()
-                    Button("完成"){detail=nil}.keyboardShortcut(.cancelAction)
-                }
-            }.padding(24).frame(width:540)
-        }
         .sheet(isPresented:$confirmAuto){confirmation(auto:true)}
         .sheet(isPresented:$confirmBatch){confirmation(auto:false)}
     }

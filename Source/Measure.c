@@ -106,7 +106,8 @@ static int project(const char *name, int mode) {
     return 0;
 }
 
-static void walk(int fd, dev_t device, int inspect, Measurement *result, int depth, Browser *browser) {
+static void walk(int fd, dev_t device, int inspect, Measurement *result, int depth, Browser *browser, ScanToken *review) {
+    if (review && scanStopped(review)) { result->incomplete=1; return; }
     size_t length=browser ? strlen(browser->path) : 0;
     struct attrlist attrs = {
         .bitmapcount = ATTR_BIT_MAP_COUNT,
@@ -122,6 +123,7 @@ static void walk(int fd, dev_t device, int inspect, Measurement *result, int dep
         if (browser && atomic_load(&browser->token->cancelled)) { free(buffer); return; }
         char *p=buffer;
         for (int i=0;i<count;i++) {
+            if (review && scanStopped(review)) {result->incomplete=1;free(buffer);return;}
             Entry *entry=(Entry *)p;
             size_t minimum=offsetof(Entry,allocated)+(dated ? sizeof(struct timespec):0);
             if (entry->fields.fileattr & ATTR_FILE_ALLOCSIZE) minimum+=sizeof(off_t);
@@ -133,7 +135,7 @@ static void walk(int fd, dev_t device, int inspect, Measurement *result, int dep
             if (dated && entry->dated.modified.tv_sec>result->latestWrite)
                 result->latestWrite=entry->dated.modified.tv_sec;
             const char *name=(char *)&entry->name + entry->name.attr_dataoffset;
-            int guarded=inspect && project(name,inspect);
+            int guarded=inspect && project(name,review ? 5:inspect);
             if (guarded) result->protectedTree=1;
             if (entry->type==VDIR) {
                 if (browser) {
@@ -155,7 +157,7 @@ static void walk(int fd, dev_t device, int inspect, Measurement *result, int dep
                     if (browser) browser->errors++;
                 } else if (device==st.st_dev) {
                     Measurement sub={0};
-                    walk(child,device,inspect,&sub,depth+1,browser);
+                    walk(child,device,inspect,&sub,depth+1,browser,review);
                     result->bytes+=sub.bytes;
                     result->files+=sub.files;
                     if (sub.latestWrite>result->latestWrite) result->latestWrite=sub.latestWrite;
@@ -193,8 +195,20 @@ Measurement measureTree(const char *path, int inspect) {
     } else if (S_ISDIR(st.st_mode)) {
         int fd=open(path,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
         if (fd<0) result.incomplete=1;
-        else { walk(fd,st.st_dev,inspect,&result,0,NULL); close(fd); }
+        else { walk(fd,st.st_dev,inspect,&result,0,NULL,NULL); close(fd); }
     } else result.incomplete=1;
+    return result;
+}
+
+// Distinct from cleanup verification. Cancellation never produces a complete size.
+Measurement reviewDirectory(const char *path, ScanToken *token) {
+    Measurement result={0};
+    int fd=open(path,O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    struct stat st;
+    if(fd<0 || fstat(fd,&st)) result.incomplete=1;
+    else walk(fd,st.st_dev,InspectWorkspace,&result,0,NULL,token);
+    if(fd>=0) close(fd);
+    if(scanStopped(token)) result.incomplete=1;
     return result;
 }
 
@@ -222,7 +236,7 @@ int scanLarge(const char *root, const char *excluded, int inspect, int64_t minim
     int fd=open(root,O_RDONLY|O_DIRECTORY|O_CLOEXEC|O_NOFOLLOW);
     if (fd<0) return 1;
     Measurement result={0};
-    walk(fd,st.st_dev,inspect,&result,0,&b);
+    walk(fd,st.st_dev,inspect,&result,0,&b,NULL);
     close(fd);
     if (!atomic_load(&token->cancelled) && result.bytes>=minimum && !excluded && strcmp(root,"/"))
         callback(context,root,result.bytes,1,result.incomplete,guarded || result.protectedTree);

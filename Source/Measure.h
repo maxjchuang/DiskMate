@@ -22,6 +22,8 @@ enum { InspectWorkspace = 6, InspectDependency = 7 };
 
 typedef void (*RegistryHit)(void *context, const char *path);
 int scanStopped(ScanToken *token);
+typedef Measurement ReviewStats;
+Measurement reviewDirectory(const char *path, ScanToken *token);
 int searchGitRegistries(const char *volume, ScanToken *token, void *context, RegistryHit hit);
 
 typedef struct {

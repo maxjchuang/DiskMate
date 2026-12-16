@@ -66,8 +66,43 @@ func runTrendFixtures() throws {
         let item=LargeItem(path:home+"/"+relative,bytes:GB,directory:true,incomplete:false,
                            protectedContents:false,inode:1,modified:nil)
         let classified=classify(item,managed:[:],usage:usage)
-        precondition(classified.level == .system && classified.target==nil && !classified.canUnlock)
+        precondition(classified.level == .system && classified.target==nil && !classified.selectable)
     }
+    func session(_ days:Int,_ pinned:Bool=false) -> FolderSession {
+        FolderSession(id:String(days),updated:Int64(now.timeIntervalSince1970)-Int64(86400*days),title:nil,pinned:pinned,active:false,archived:false,child:false)
+    }
+    precondition(SessionRisk([session(1),session(55)],lastWrite:nil,now:now).level.hasPrefix("高风险"))
+    precondition(SessionRisk([session(9)],lastWrite:nil,now:now).level.hasPrefix("中风险"))
+    precondition(SessionRisk([session(31)],lastWrite:nil,now:now).level.hasPrefix("长期闲置"))
+    precondition(SessionRisk([session(31)],lastWrite:now,now:now).level.hasPrefix("近期写入"))
+    precondition(SessionRisk([session(31),session(42,true)],lastWrite:nil,now:now).level.hasPrefix("高风险"))
+    precondition(SessionRisk([],lastWrite:nil,now:now).level.hasPrefix("信息不足"))
+    var git=TreeRow(path:home+"/tree")
+    git.activity=TreeActivity(commit:t,git:now,session:nil)
+    git.pending=ReviewState(label:"MR #15",status:"进行中 · 未合入",target:"main",url:nil)
+    precondition(!git.ready && git.gitFields["review"] as? String=="MR #15")
+    precondition(git.activity.latest==now && git.mergeState.contains("未合入"))
+    git.pending=nil
+    precondition(git.mergeState=="无法核实")
+    git.proof=MergeProof(number:15,source:"test",target:"main",tip:"123",url:nil)
+    git.reason="未提交"
+    precondition(git.mergeState=="已核实合入" && !git.ready)
+    let browser=LargeBrowser()
+    func item(_ path:String,_ inode:ino_t) -> LargeItem {
+        var item=LargeItem(path:path,bytes:GB,directory:true,incomplete:false,protectedContents:false,inode:inode,modified:t)
+        item.level = .sensitive
+        item.target=Target(name:"fixture",hint:"",path:path,action:.manual,icon:"",owner:"",slow:false)
+        return item
+    }
+    let parent=item(home+"/folder",1),child=item(home+"/folder/child",2)
+    browser.items=[parent,child]
+    browser.toggle(parent)
+    precondition(browser.chosen.count==1)
+    browser.toggle(child)
+    precondition(browser.selected==[child.path] && browser.nominal==GB)
+    let replacement=ItemFacts(row:item(child.path,3),files:1,latest:t,processes:[],busy:false,sessions:nil,exclusive:nil,snapshot:GB)
+    browser.reconcile(FolderReport(parent:replacement,children:[],skipped:0,measured:t))
+    precondition(browser.selected.isEmpty)
     let live=ProcessMeter.read()
     precondition(live.values.count>0 && activeSwap()>=0)
     print("OK growth, missing samples, swap, write alerts, cooldown, PID reuse, retention, native processes",live.values.count)

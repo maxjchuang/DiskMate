@@ -31,6 +31,7 @@ struct MergeProof: Equatable {
     let url: URL?
     var provider:MergeProvider = .codebase
     var ref:String? = nil
+    var mergedAt:String?
     var destination:String {ref ?? "refs/remotes/origin/"+target}
     var label:String { provider == .local ? "Git → "+target : provider.rawValue+" #"+String(number) }
 }
@@ -40,6 +41,11 @@ struct TreeRow: Identifiable {
     var impact=TreeImpact()
     var checkout: Checkout?
     var proof: MergeProof?
+    var pending:ReviewState?
+    var activity=TreeActivity()
+    var mergeState:String {proof != nil ? "已核实合入":pending?.status ?? "无法核实"}
+    var reviewLabel:String {proof?.label ?? pending?.label ?? "无确切记录"}
+
     var reason: String?
     var id: String { path }
     var ready: Bool { checkout != nil && proof != nil && reason == nil }
@@ -201,10 +207,10 @@ struct TreeInspector {
         case .codebase: break
         }
         let open=try request(checkout,status:"open")
-        if !open.isEmpty {throw Problem("MR #\(open[0].Number) 仍在进行")}
+        if let mr=open.first {throw observation(mr,tree:checkout,state:"进行中 · 未合入")}
         let direct=try request(checkout,status:"merged")
         if direct.isEmpty,let closed=try request(checkout,status:"closed").first {
-            throw Problem("MR #\(closed.Number) 已关闭，未合入")
+            throw observation(closed,tree:checkout,state:"已关闭 · 未合入")
         }
         let list=direct.isEmpty ? try request(checkout,status:"merged",byCommit:true) : direct
         for mr in list {
@@ -221,11 +227,20 @@ struct TreeInspector {
                 guard versions.contains(where:{$0.SourceCommitId==checkout.head}),
                       (try? git(checkout.path,["merge-base","--is-ancestor",checkout.head,tip])) != nil else {continue}
             }
-            return MergeProof(number:mr.Number,source:mr.SourceBranchName,target:mr.TargetBranchName,tip:tip,url:url)
+            return MergeProof(number:mr.Number,source:mr.SourceBranchName,target:mr.TargetBranchName,tip:tip,url:url,mergedAt:mr.MergedAt)
+        }
+        if let mr=direct.first {throw observation(mr,tree:checkout,state:"MR 已合入 · 本地版本未核实")}
+        if let candidate=list.first(where:{$0.TargetRepository?.Path==checkout.repository && $0.SourceRepoId==$0.TargetRepoId}) {
+            throw observation(candidate,tree:checkout,state:"候选 MR · 不能确认本地提交已合入")
         }
         throw Problem(list.isEmpty ? "未找到已合入的 MR":"本地提交与合入版本不匹配")
     }
 
+    private func observation(_ mr:MRList.Entry,tree:Checkout,state:String) -> ReviewState {
+        let expected="https://"+host+"/"+tree.repository+"/merge_requests/"+String(mr.Number)
+        return ReviewState(label:"MR #"+String(mr.Number),status:state,target:mr.TargetBranchName,
+                           url:mr.URL==expected ? URL(string:expected):nil)
+    }
     private struct Pull:Decodable {
         let number:Int
         let state:String
@@ -252,11 +267,18 @@ struct TreeInspector {
         guard let pr=pulls.filter({!$0.isCrossRepository && $0.headRefName==tree.source}).max(by:{$0.number<$1.number}) else {
             throw Problem("未找到同仓库 PR")
         }
-        guard pr.state=="MERGED",pr.mergedAt != nil else {throw Problem("PR #\(pr.number) 尚未合入")}
+        func observation(_ state:String) -> ReviewState {
+            let expected="https://github.com/"+tree.repository+"/pull/"+String(pr.number)
+            return ReviewState(label:"PR #"+String(pr.number),status:state,target:pr.baseRefName,
+                               url:pr.url.lowercased()==expected.lowercased() ? URL(string:expected):nil)
+        }
+        guard pr.state=="MERGED",pr.mergedAt != nil else {
+            throw observation(pr.state=="OPEN" ? "进行中 · 未合入":pr.state=="CLOSED" ? "已关闭 · 未合入":"无法核实")
+        }
         guard pr.headRefOid==tree.head,pr.baseRefName != tree.source,
               let url=URL(string:"https://github.com/"+tree.repository+"/pull/"+String(pr.number)),
-              url.absoluteString.lowercased()==pr.url.lowercased() else {throw Problem("本地提交与合入 PR 不一致")}
-        return MergeProof(number:pr.number,source:tree.source,target:pr.baseRefName,tip:tree.head,url:url,provider:.github)
+              url.absoluteString.lowercased()==pr.url.lowercased() else {throw observation("PR 已合入 · 本地版本未核实")}
+        return MergeProof(number:pr.number,source:tree.source,target:pr.baseRefName,tip:tree.head,url:url,provider:.github,mergedAt:pr.mergedAt)
     }
 
     private func localProof(_ tree:Checkout) throws -> MergeProof {
@@ -309,9 +331,10 @@ struct TreeInspector {
         guard impact.ignored.isEmpty else {throw Problem("含需保留的忽略文件")}
     }
 
-    func evaluate(_ path:String,usage:Usage) -> TreeRow {
+    func evaluate(_ path:String,usage:Usage,activity:[String:Int64]=[:]) -> TreeRow {
         var row=TreeRow(path:path)
         row.impact=inspectImpact(path,usage:usage)
+        if let linked=try? linkedTree(path) {row.activity=TreeActivity.read(linked,inspector:self,sessions:activity)}
         do {
             let tree=try inspect(path)
             row.checkout=tree
@@ -319,6 +342,8 @@ struct TreeInspector {
             row.proof=evidence
             try validateFiles(tree,usage:usage,impact:row.impact)
             try verifyTarget(tree,evidence)
+        } catch let state as ReviewState {
+            row.pending=state;row.reason=state.localizedDescription
         } catch {row.reason=error.localizedDescription}
         return row
     }

@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-private let minimumBytes:Int64 = 100_000_000
+let minimumBytes:Int64 = 100_000_000
 private let dataVolume="/System/Volumes/Data"
 
 func covers(_ parent:String, _ path:String) -> Bool {
@@ -9,12 +9,16 @@ func covers(_ parent:String, _ path:String) -> Bool {
 }
 
 enum Protection:String {
-    case ordinary="普通保护"
-    case sensitive="高风险保护"
-    case system="系统保护"
+    case ordinary="按需复核"
+    case sensitive="需谨慎"
+    case system="仅查看"
 }
 
 struct LargeItem:Identifiable {
+    init(path:String,bytes:Int64,directory:Bool,incomplete:Bool,protectedContents:Bool,inode:ino_t,modified:Date?) {
+        self.path=path; self.bytes=bytes; self.directory=directory; self.incomplete=incomplete
+        self.protectedContents=protectedContents; self.inode=inode; self.modified=modified
+    }
     let path:String
     let bytes:Int64
     let directory:Bool
@@ -28,9 +32,7 @@ struct LargeItem:Identifiable {
     var target:Target?
     var lock:String?
     var level:Protection = .system
-    fileprivate var granted:Protection?
-    var selectable:Bool {level != .system && granted==level && target != nil && lock==nil}
-    var canUnlock:Bool {level != .system && target != nil && lock==nil}
+    var selectable:Bool {level != .system && target != nil && lock==nil && !incomplete && bytes>=minimumBytes}
     var warning:String {
         if path.contains("/.codex/worktrees/") || path.hasSuffix("/.codex/worktrees") {
             return "工作树可能含未提交的改动。移到废纸篓后，Git 仍可能保留工作树登记。"
@@ -64,12 +66,11 @@ private let restrictedAreas = [
 ]
 private let modelFolder="library/application support/google/chrome/optguideondevicemodel"
 
-private func currentDate(_ info:stat) -> Date {
+func currentDate(_ info:stat) -> Date {
     Date(timeIntervalSince1970:Double(info.st_mtimespec.tv_sec)+Double(info.st_mtimespec.tv_nsec)/1e9)
 }
 
-// Only the manual Trash route can receive a per-item grant. Managed cleaners
-// retain their own catalog validation and cannot consume a manual override.
+// The manual Trash route never overrides managed cleaners or dedicated data stores.
 private func manualPolicy(_ item:LargeItem) -> (Protection,String?) {
     let path=item.path
     if covers("/System/Volumes/VM",path) {return (.system,"系统虚拟内存")}
@@ -162,7 +163,6 @@ private final class ScanJob {
 
 func classify(_ entry:LargeItem, managed:[String:Target], usage:Usage) -> LargeItem {
     var row=entry
-    row.granted=nil
     row.target=nil
     row.lock=nil
     row.level = .system
@@ -197,7 +197,7 @@ private func checkIdentity(_ item:LargeItem) throws {
 
 func processLarge(_ item:LargeItem) throws -> String {
     guard item.selectable, !item.incomplete,let t=item.target,t.path==item.path else {
-        throw Problem("此项尚未解锁或无法完整读取")
+        throw Problem("此项当前不可处理或无法完整读取")
     }
     try checkIdentity(item)
     if t.action != .manual {
@@ -209,7 +209,7 @@ func processLarge(_ item:LargeItem) throws -> String {
         return try execute(t,expected:current)
     }
     let (level,reason)=manualPolicy(item)
-    guard level != .system,item.granted==level else {throw Problem(reason ?? "保护级别已变化，请重新扫描")}
+    guard level != .system,item.level==level else {throw Problem(reason ?? "保护级别已变化，请重新扫描")}
     if let reason=Usage().lock(t) {throw Problem(reason)}
     let measured=measureTree(item.path,level == .ordinary ? 5:0)
     guard measured.incomplete==0,measured.bytes>0,measured.bytes==item.bytes else {
@@ -218,7 +218,7 @@ func processLarge(_ item:LargeItem) throws -> String {
     let fresh=classify(LargeItem(path:item.path,bytes:item.bytes,directory:item.directory,incomplete:false,
                                  protectedContents:item.protectedContents || measured.protectedTree != 0,inode:item.inode,modified:item.modified),
                        managed:Dictionary(uniqueKeysWithValues:catalog().map{($0.path,$0)}),usage:Usage())
-    guard fresh.canUnlock, fresh.level==level, fresh.target==t else {
+    guard fresh.selectable, fresh.level==level, fresh.target==t else {
         throw Problem(fresh.lock ?? "清理方式或保护级别已变化，请重新扫描")
     }
     try checkIdentity(item)
@@ -241,17 +241,15 @@ final class LargeBrowser:ObservableObject {
     private var seen=Set<String>()
     private var started=Date()
     private let storage=fm.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0].appendingPathComponent("YuLiang/Large.json")
-    @Published private(set) var unlocking:String?
-    @Published var message:String?
-    private var unlockID=UUID()
-    var hasGrants:Bool {items.contains{$0.selectable}}
+    @Published private(set) var checking=false
+    private var checkID=UUID()
     var chosen:[LargeItem] {items.filter{$0.selectable && selected.contains($0.path)}}
     var nominal:Int64 {chosen.reduce(0){$0+$1.bytes}}
     func refreshUsage() {
-        guard unlocking==nil else {return}
+        guard !checking else {return}
         let token=UUID()
-        unlockID=token
-        unlocking="refresh"
+        checkID=token
+        checking=true
         let snapshot=items
         DispatchQueue.global(qos:.userInitiated).async {
             let active=Usage()
@@ -267,64 +265,27 @@ final class LargeBrowser:ObservableObject {
             }
             let lookup=Dictionary(uniqueKeysWithValues:changes.map{($0.0,($0.1,$0.2))})
             DispatchQueue.main.async {
-                guard self.unlockID==token else {return}
-                self.unlocking=nil
+                guard self.checkID==token else {return}
+                self.checking=false
                 self.usage=active
                 self.items=self.items.map { item in
                     guard let (level,reason)=lookup[item.id] else {return item}
                     var row=item
-                    if row.level != level || reason != nil {row.granted=nil}
+                    if row.level != level || reason != nil {self.selected.remove(row.path)}
                     row.level=level
                     row.lock=reason
                     return row
                 }
                 self.selected=Set(self.chosen.map(\.id))
-                if let old=self.details {self.details=self.items.first{$0.id==old.id}}
+                if let old=self.details {self.details=self.items.first{$0.id==old.id} ?? old.forInspection()}
             }
         }
     }
 
-    func relock(_ path:String?=nil) {
-        unlockID=UUID()
-        unlocking=nil
-        if let path {selected.remove(path)} else {selected=[]}
-        items=items.map { item in
-            var row=item
-            if path==nil || path==item.path {row.granted=nil}
-            return row
-        }
-        if let active=details {details=items.first{$0.path==active.path}}
-    }
-    func unlock(_ row:LargeItem, confirmed:Bool=false) {
-        guard unlocking==nil, row.canUnlock, row.level == .ordinary || confirmed,
-              let target=row.target, !row.selectable else {return}
-        let token=UUID()
-        unlockID=token
-        unlocking=row.path
-        DispatchQueue.global(qos:.userInitiated).async {
-            var problem:String?
-            do {
-                try checkIdentity(row)
-                if let reason=Usage().lock(target) {throw Problem(reason)}
-                if target.action == .manual {
-                    let (level,reason)=manualPolicy(row)
-                    if level != row.level {throw Problem(reason ?? "保护级别发生变化，请重新扫描")}
-                }
-            } catch {problem=error.localizedDescription}
-            let error=problem
-            DispatchQueue.main.async {
-                guard self.unlockID==token else {return}
-                self.unlocking=nil
-                guard let i=self.items.firstIndex(where:{$0.path==row.path && $0.inode==row.inode}),
-                      self.items[i].level==row.level,self.items[i].canUnlock else {return}
-                if let error {
-                    self.message=error
-                    self.items[i].lock=error
-                    self.items[i].level = .system
-                } else {self.items[i].granted=row.level}
-                if self.details?.path==row.path {self.details=self.items[i]}
-            }
-        }
+    func clearSelection() {
+        checkID=UUID()
+        checking=false
+        selected=[]
     }
     func toggle(_ item:LargeItem) {
         guard items.contains(where:{$0.path==item.path && $0.inode==item.inode && $0.selectable}) else {return}
@@ -339,7 +300,7 @@ final class LargeBrowser:ObservableObject {
         running=false
         status="扫描已停止 · 保留当前 \(items.count) 项"
     }
-    // Reopen the last complete inventory with all grants cleared. Identity and
+    // Reopen the last complete inventory without prior selections. Identity and
     // occupancy are sampled again, and the selected tree is measured before use.
     func openLastScan() {
         guard !running,items.isEmpty else {return}
@@ -384,7 +345,7 @@ final class LargeBrowser:ObservableObject {
     }
     func start() {
         if running {return}
-        relock()
+        clearSelection()
         let task=ScanJob()
         job=task
         started=Date()
@@ -456,11 +417,11 @@ final class LargeBrowser:ObservableObject {
         }
     }
     func clean(using model:Model) {
-        guard !model.cleaning,unlocking==nil,!chosen.isEmpty else {return}
+        guard !model.cleaning,!checking,!chosen.isEmpty else {return}
         let batch=chosen
         let total=nominal
         if running {stop()}
-        relock()
+        clearSelection()
         model.cleaning=true
         details=nil
         status="正在复核与处理…"
@@ -487,5 +448,46 @@ final class LargeBrowser:ObservableObject {
                 model.scan()
             }
         }
+    }
+}
+
+extension LargeBrowser {
+    // Never allow a selection to follow changed content or a replacement inode.
+    func reconcile(_ report:FolderReport) {
+        guard !running else {return}
+        let parent=report.parent.row
+        let fresh=[parent]+report.children.map(\.row)
+        let index=Dictionary(fresh.map{($0.path,$0)},uniquingKeysWith:{a,_ in a})
+        var retained=[LargeItem]()
+        var visited=Set<String>()
+        for old in items {
+            guard let row=index[old.id] else {
+                if parent.directory && LargeLookup.direct(old.path,in:parent.path) {continue}
+                retained.append(old)
+                continue
+            }
+            visited.insert(row.id)
+            if row.bytes != old.bytes || row.inode != old.inode || row.modified != old.modified ||
+               row.level != old.level || row.target != old.target || !row.selectable || old.incomplete {
+                selected.remove(old.id)
+            }
+            if row.bytes>=minimumBytes {retained.append(row)}
+        }
+        retained+=fresh.filter{$0.bytes>=minimumBytes && !visited.contains($0.id)}
+        items=retained.sorted{$0.bytes==$1.bytes ? $0.path<$1.path:$0.bytes>$1.bytes}
+        selected=Set(chosen.map(\.id))
+        if let d=details,let current=index[d.id] {
+            details=items.first{$0.id==d.id} ?? current.forInspection()
+        }
+    }
+}
+
+extension LargeItem {
+    func forInspection() -> LargeItem {
+        var row=self
+        row.target=nil
+        row.level = .system
+        row.lock=lock ?? (bytes<minimumBytes ? "小于 100 MB · 只读":"仅供查看")
+        return row
     }
 }

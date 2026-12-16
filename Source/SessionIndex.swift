@@ -166,7 +166,7 @@ struct SessionIndex {
         return hits.count==1 ? hits.first:nil
     }
 
-    private func projectRoot(_ cwd:String) -> String? {
+    func projectRoot(_ cwd:String) -> String? {
         guard cwd.hasPrefix(workspaceBase.path+"/") else {return nil}
         let pieces=cwd.dropFirst(workspaceBase.path.count+1).split(separator:"/")
         guard pieces.count>=2,matches(String(pieces[0]),#"^\d{4}-\d{2}-\d{2}$"#),
@@ -282,5 +282,133 @@ struct SessionIndex {
         inventory.rows.sort{$0.bytes>$1.bytes}
         if only==nil {inventory.graph.finish(inventory.rows)}
         return inventory
+    }
+}
+
+// Read index metadata only. Never open rollout files or read messages.
+struct FolderSession:Identifiable {
+    let id:String
+    let updated:Int64
+    let title:String?
+    let pinned:Bool
+    let active:Bool?
+    let archived:Bool
+    let child:Bool
+    var date:Date {Date(timeIntervalSince1970:Double(updated))}
+    var display:String {title ?? "未命名会话"}
+    var idle:Int {max(0,Int(Date().timeIntervalSince(date)/86400))}
+    var time:String {date.formatted(date:.numeric,time:.standard)}
+    var flags:String {
+        [child ? "子会话":"会话",archived ? "已归档":"",pinned ? "置顶":"",active==true ? "有关联任务":""]
+            .filter{!$0.isEmpty}.joined(separator:" · ")
+    }
+    var json:JSONObject {
+        var value:JSONObject=["id":id,"lastActive":agentDate(date),"idleDays":idle,"pinned":pinned,"archived":archived,"child":child]
+        value["title"]=title
+        value["activeOrScheduled"]=active
+        return value
+    }
+}
+
+struct FolderLinks {
+    var map=[String:[FolderSession]]()
+    static func relevant(_ path:String) -> Bool {
+        covers(home+"/Documents/Codex",path) || covers(home+"/.codex",path)
+    }
+    func sessions(_ path:String) -> [FolderSession]? {
+        guard Self.relevant(path) else {return nil}
+        var dir=path
+        while dir.count>home.count {
+            if let found=map[dir] {return found}
+            // Do not inherit unrelated sibling sessions from a date or parent folder.
+            if dir.hasPrefix(home+"/Documents/Codex/") {
+                if dir.dropFirst((home+"/Documents/Codex/").count).split(separator:"/").count<=2 {break}
+            } else if dir.hasPrefix(home+"/.codex/worktrees/") {
+                if dir.dropFirst((home+"/.codex/worktrees/").count).split(separator:"/").count<=2 {break}
+            } else {break}
+            dir=(dir as NSString).deletingLastPathComponent
+        }
+        return []
+    }
+    static func basis(_ path:String) -> String {
+        if covers(home+"/.codex/sessions",path) || covers(home+"/.codex/archived_sessions",path) {return "按会话日志路径对应"}
+        if covers(home+"/.codex/worktrees",path) {return "按工作树路径关联，不能证明引用了每个文件"}
+        return "按任务目录关联，不能证明引用了每个文件"
+    }
+}
+
+extension SessionIndex {
+    func folderSessions(titles:Bool) throws -> FolderLinks {
+        let db=try SessionDB(root.appendingPathComponent("state_5.sqlite"))
+        let display=titles ? "substr(coalesce(nullif(name,''),nullif(title,''),agent_nickname,''),1,110)" : "''"
+        let catalog=root.appendingPathComponent("sqlite/codex.db")
+        var labels=[String:String]()
+        if titles,let rows=try? SessionDB(catalog).rows("SELECT thread_id,substr(display_title,1,110) FROM local_thread_catalog WHERE host_id='local'") {
+            for r in rows where !r[1].isEmpty {labels[r[0]]=r[1]}
+        }
+        var held:Set<String>?
+        do {
+            var set=try protectedIDs()
+            set.formUnion(try auxiliary("goals_1.sqlite","SELECT thread_id FROM thread_goals WHERE status NOT IN ('complete','completed','cancelled')"))
+            held=set
+        } catch {held=nil}
+        let children=Set((try? db.rows("SELECT child_thread_id FROM thread_spawn_edges UNION SELECT id FROM threads WHERE attached_thread_parent_id IS NOT NULL"))?.map{$0[0]} ?? [])
+        var index=FolderLinks()
+        let worktrees=root.path+"/worktrees"
+        for r in try db.rows("""
+            SELECT cwd,max(coalesce(created_at,0),coalesce(updated_at,0),coalesce(recency_at,0)),
+                   \(display),coalesce(is_pinned,0),id,coalesce(archived,0),rollout_path
+            FROM threads ORDER BY 2 DESC,id
+            """) {
+            guard let time=Int64(r[1]),time>0,time<32_503_680_000,!r[4].isEmpty else {continue}
+            let cwd=r[0],id=r[4]
+            let name=(labels[id] ?? r[2]).split(whereSeparator:{$0.isWhitespace}).joined(separator:" ")
+            let item=FolderSession(id:id,updated:time,title:name.isEmpty ? nil:name,pinned:r[3]=="1",active:held?.contains(id),
+                                   archived:r[5]=="1",child:children.contains(id))
+            var keys=Set<String>()
+            func add(_ path:String,through parent:String) {
+                var dir=path
+                while covers(parent,dir) {
+                    keys.insert(dir)
+                    if dir==parent {break}
+                    dir=(dir as NSString).deletingLastPathComponent
+                }
+            }
+            if let project=projectRoot(cwd) {add(project,through:workspaceBase.path)}
+            if covers(worktrees,cwd) {add(cwd,through:worktrees)}
+            for folder in [root.path+"/sessions",root.path+"/archived_sessions"] where covers(folder,r[6]) {
+                add(r[6],through:folder)
+                if r[6].hasSuffix(".zst") {keys.insert(String(r[6].dropLast(4)))}
+                else {keys.insert(r[6]+".zst")}
+            }
+            if !keys.isEmpty {keys.insert(root.path)}
+            for key in keys {index.map[key,default:[]].append(item)}
+        }
+        return index
+    }
+}
+
+struct SessionRisk {
+    let level:String
+    let reason:String
+    init(_ sessions:[FolderSession]?,lastWrite:Date?,now:Date=Date()) {
+        guard let sessions,let latest=sessions.first else {
+            level="信息不足 · 保留";reason="未核实关联会话，不能据此判断目录闲置。";return
+        }
+        let days=max(0,Int(now.timeIntervalSince(latest.date)/86400))
+        let recentWrite=lastWrite.map{now.timeIntervalSince($0)<7*86400} ?? false
+        if sessions.contains(where:{$0.pinned || $0.active==true}) {
+            level="高风险 · 保留";reason="关联会话有置顶、进行中或计划任务。"
+        } else if days<7 {
+            level="高风险 · 保留";reason="最近 7 天内有会话活动。"
+        } else if sessions.contains(where:{$0.active==nil}) {
+            level="信息不足 · 保留";reason="无法核实会话的任务状态。"
+        } else if recentWrite {
+            level="近期写入 · 保留";reason="会话已闲置 \(days) 天，但文件在近 7 天内仍有改动。"
+        } else if days<30 {
+            level="中风险 · 谨慎";reason="最近一次会话活动距今 \(days) 天，可能仍需续做。"
+        } else {
+            level="长期闲置 · 复核";reason="最近一次会话活动距今 \(days) 天。仅考虑可重建的中间文件，保留成品和原始输入。"
+        }
     }
 }

@@ -133,6 +133,9 @@ enum Agent {
             info["lastActivity"]=row.last.map{agentDate(Date(timeIntervalSince1970:Double($0)))}
             info["branch"]=row.tree?.branch
             info["head"]=row.tree?.head
+            info["lastCommit"]=row.commitTime.map{agentDate(Date(timeIntervalSince1970:Double($0)))}
+            info["mergeStatus"]=verify ? "无法核实":"未查询"
+            info["detached"]=row.tree.map{$0.branch==nil}
             let size=measure ? TreeFootprint.read(path) : footprints[path]
             if let size,size.belongs(to:path) {
                 info["treeBytes"]=size.bytes
@@ -142,9 +145,10 @@ enum Agent {
                 info["largestDirectory"]=size.largest
             }
             if ids?.count==1 || verify {
-                let check=verify ? inspector.evaluate(path,usage:usage):nil
+                let check=verify ? inspector.evaluate(path,usage:usage,activity:activity):nil
                 let impact=check?.impact ?? inspector.inspectImpact(path,usage:usage)
                 info["mergeEvidence"]=check?.proof?.label
+                if let check {info.merge(check.gitFields){_,new in new}}
                 info["treeRemovalLock"]=check?.reason
                 info["treeRemovalImpact"]=impact.consequence
                 info["gitStatusComplete"]=impact.complete

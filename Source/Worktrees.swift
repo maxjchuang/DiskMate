@@ -158,11 +158,12 @@ final class Worktrees: ObservableObject {
             workers.maxConcurrentOperationCount=3
             workers.qualityOfService = .utility
             let usage=Usage()
+            let activity=(try? SessionIndex().directoryActivity()) ?? [:]
             do {
                 try job.run(inspector:inspector,cached:cached) { path in
                     workers.addOperation {
                         guard !job.cancelled else {return}
-                        let row=inspector.evaluate(path,usage:usage)
+                        let row=inspector.evaluate(path,usage:usage,activity:activity)
                         DispatchQueue.main.async {
                             guard !job.cancelled else {return}
                             self.rows.append(row)

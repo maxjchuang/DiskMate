@@ -13,6 +13,7 @@ struct IdleRow:Identifiable {
     let path:String
     var tree:LinkedTree?
     var last:Int64?
+    var commitTime:Int64?
     var reason:String?
     var folders:[DependencyFolder]=[]
     var id:String {path}
@@ -47,10 +48,11 @@ struct IdlePolicy {
         }
     }
 
-    private func lastActivity(_ tree:LinkedTree, sessions:[String:Int64]) throws -> Int64 {
+    private func lastActivity(_ tree:LinkedTree, sessions:[String:Int64],commit:inout Int64?) throws -> Int64 {
         guard let committed=Int64(try inspector.git(tree.path,["log","-1","--format=%ct"])),committed>0 else {
             throw Problem("提交时间无法核实")
         }
+        commit=committed
         var latest=committed
         for path in [tree.path,tree.path+"/.git",tree.admin+"/HEAD",tree.admin+"/index"] {
             latest=max(latest,try modified(path))
@@ -147,7 +149,7 @@ struct IdlePolicy {
         do {
             let tree=try inspector.linkedTree(path)
             row.tree=tree
-            row.last=try lastActivity(tree,sessions:sessions)
+            row.last=try lastActivity(tree,sessions:sessions,commit:&row.commitTime)
             try requireIdle(tree,usage:usage)
             guard let last=row.last,last<=cutoff else {throw Problem("最近 \(days) 天内有活动")}
             try checkGit(tree)

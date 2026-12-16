@@ -44,15 +44,25 @@ struct Usage {
     private var occupied=Set<String>()
     var bundles:Set<String>=[]
     var valid=false
-    init() {
-        let result=run(["/usr/sbin/lsof","-nP","-F0n","-p","^"+String(getpid())],timeout:12)
+    private var holders=[String:Set<String>]()
+    func processes(_ path:String) -> [String] {Array(holders[path.lowercased()] ?? []).sorted()}
+    init(describe:String?=nil) {
+        let result=run(["/usr/sbin/lsof","-nP",describe==nil ? "-F0n":"-F0cn","-p","^"+String(getpid())],timeout:12)
         bundles=Set(NSWorkspace.shared.runningApplications.compactMap{$0.bundleIdentifier})
         guard result.ok else { return }
-        for field in result.text.split(separator:"\0") where field.hasPrefix("n/") {
+        var command=""
+        for field in result.text.split(separator:"\0") {
+            if field.hasPrefix("c") { command=String(field.dropFirst().prefix(48));continue }
+            guard field.hasPrefix("n/") else {continue}
             let path=String(field.dropFirst())
                 .replacingOccurrences(of:"/System/Volumes/Data/",with:"/",options:.anchored)
                 .replacingOccurrences(of:"/var/",with:"/private/var/",options:.anchored)
                 .replacingOccurrences(of:"/tmp/",with:"/private/tmp/",options:.anchored)
+            if let describe,!command.isEmpty,covers(describe,path) {
+                holders[describe.lowercased(),default:[]].insert(command)
+                let child=path.dropFirst(describe.count+1).prefix(while:{$0 != "/"})
+                if !child.isEmpty {holders[(describe+"/"+child).lowercased(),default:[]].insert(command)}
+            }
             let base=actionRoot(path) ?? "/"
             var current=path
             while current.count>base.count && occupied.insert(current.lowercased()).inserted {

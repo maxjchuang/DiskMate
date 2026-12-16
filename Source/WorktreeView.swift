@@ -38,7 +38,13 @@ struct WorktreeView:View {
             if idle {
                 IdleCacheView(model:model,trees:trees,showingLog:$log)
             } else {
-                mergedView.onAppear {if !trees.inspected && !trees.busy {trees.scan(model)}}
+                HStack(spacing:0) {
+                    mergedView.onAppear {if !trees.inspected && !trees.busy {trees.scan(model)}}
+                    if let row=detail {
+                        Divider()
+                        treeDetails(row).frame(width:325).background(paper)
+                    }
+                }.onChange(of:trees.scanning){_,active in if active {detail=nil}}
             }
         }
         .sheet(isPresented:$log) {historyView}
@@ -72,7 +78,7 @@ struct WorktreeView:View {
                     Text("独占空间 ↓").tag(true)
                 }.labelsHidden().frame(width:130)
                 Toggle("仅可清理",isOn:$onlyReady)
-                TextField("搜索仓库、分支或路径",text:$query).textFieldStyle(.roundedBorder).frame(width:208)
+                TextField("搜索仓库、分支或路径",text:$query).textFieldStyle(.roundedBorder).frame(width:detail==nil ? 208:125)
             }.padding(.horizontal,22).padding(.vertical,10)
             Divider()
             if !visible.isEmpty {
@@ -119,7 +125,6 @@ struct WorktreeView:View {
                     .disabled(trees.busy || trees.selected.isEmpty || model.cleaning || trees.chosen.contains{trees.measuring.contains($0.path)})
             }.padding(18).background(paper)
         }
-        .sheet(item:$detail) {row in impactSheet(row)}
         .sheet(isPresented:$setup) { TreeSetup(trees:trees,model:model) }
         .sheet(isPresented:$confirmAuto) { confirmation(auto:true) }
         .sheet(isPresented:$confirmBatch) { confirmation(auto:false) }
@@ -154,18 +159,19 @@ struct WorktreeView:View {
                 Toggle("",isOn:Binding(get:{trees.selected.contains(row.path)},set:{value in
                     if value {trees.selected.insert(row.path)} else {trees.selected.remove(row.path)}
                 })).toggleStyle(.checkbox).labelsHidden().disabled(trees.busy || model.cleaning)
-            } else {Image(systemName:"lock.fill").foregroundStyle(dim).frame(width:16)}
+            } else {Color.clear.frame(width:16,height:16)}
             Button {detail=row} label:{
                 HStack(spacing:10) {
                     VStack(alignment:.leading,spacing:5) {
                         Text(row.label).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
-                        Text(row.impact.consequence).font(.callout).foregroundStyle(dim).lineLimit(2)
+                        Text(row.branchName).font(.callout).foregroundStyle(teal).lineLimit(1).truncationMode(.middle)
+                        Text(row.activity.latest.map{"活动 "+$0.formatted(date:.numeric,time:.shortened)} ?? "活动时间未核实").font(.caption).foregroundStyle(dim)
                     }.frame(maxWidth:.infinity,alignment:.leading)
                     VStack(alignment:.trailing,spacing:5) {
                         Text(row.reason ?? "可清理").foregroundStyle(row.ready ? teal:dim).lineLimit(2)
-                        Text(row.proof?.label ?? (row.impact.branch == nil ? "游离提交" : "本地分支"))
+                        Text(row.reviewLabel+" · "+row.mergeState)
                             .font(.caption).foregroundStyle(dim)
-                    }.frame(width:183,alignment:.trailing)
+                    }.frame(width:detail==nil ? 183:130,alignment:.trailing)
                     VStack(alignment:.trailing,spacing:5) {
                         Text(trees.sizeLabel(row.path)).fontWeight(.semibold)
                         Text("独占 "+(trees.sizes[row.path]?.exclusiveLabel ?? "—")).font(.caption).foregroundStyle(teal)
@@ -179,19 +185,14 @@ struct WorktreeView:View {
         }
     }
 
-    private func impactSheet(_ row:TreeRow) -> some View {
+    private func treeDetails(_ row:TreeRow) -> some View {
         let impact=row.impact
         return VStack(alignment:.leading,spacing:14) {
             Text(row.label).font(.title3.bold()).textSelection(.enabled)
             ScrollView {
                 VStack(alignment:.leading,spacing:12) {
                     Text(row.path).font(.callout.monospaced()).textSelection(.enabled)
-                    LabeledContent("分支",value:impact.branch ?? (impact.head.isEmpty ? "未核实":"游离 HEAD"))
-                    if !impact.head.isEmpty {Text(impact.head).font(.caption.monospaced()).textSelection(.enabled)}
-                    if let proof=row.proof {
-                        if let url=proof.url {Link(proof.label,destination:url)}
-                        else {Text(proof.label)}
-                    }
+                    GitFacts(row:row)
                     Divider()
                     if let size=trees.sizes[row.path] {
                         LabeledContent("目录占用",value:size.allocatedLabel)
@@ -205,7 +206,7 @@ struct WorktreeView:View {
                     }
                     if trees.unreadable.contains(row.path) {Text("本次测量未完成，已有数字来自上次测量。").foregroundStyle(amber)}
                     Divider()
-                    Label(row.reason ?? "符合清理条件",systemImage:row.ready ? "checkmark.circle":"lock")
+                    Label(row.reason ?? "符合清理条件",systemImage:row.ready ? "checkmark.circle":"info.circle")
                         .fontWeight(.medium).foregroundStyle(row.ready ? teal:amber)
                     Text(impact.consequence)
                     if impact.complete {
@@ -225,13 +226,13 @@ struct WorktreeView:View {
                 }.frame(maxWidth:.infinity,alignment:.leading)
             }
             HStack {
-                Button("在访达中显示"){NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:row.path)])}
+                Button("访达"){NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:row.path)])}
                 Button(trees.measuring.contains(row.path) ? "测量中…":"重新测量"){trees.measure(row.path)}
                     .disabled(trees.busy || model.cleaning || trees.measuring.contains(row.path))
                 Spacer()
-                Button("完成"){detail=nil}.keyboardShortcut(.cancelAction)
+                Button("收起"){detail=nil}.keyboardShortcut(.cancelAction)
             }
-        }.padding(24).frame(width:555,height:565)
+        }.padding(14).frame(maxHeight:.infinity)
     }
 
     private func confirmation(auto:Bool) -> some View {

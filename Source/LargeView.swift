@@ -3,21 +3,125 @@ import SwiftUI
 struct LargeView:View {
     @ObservedObject var model:Model
     @ObservedObject var browser:LargeBrowser
+    @StateObject private var level=LayerReader()
+    @StateObject private var review=LayerReader()
+    private struct Position {
+        let folder:String?
+        let query:String
+        let kind:Int
+        let threshold:Int64
+        let access:Int
+    }
+    @State private var stack=[Position]()
+    @State private var links:FolderLinks?
+    private func refreshLinks() {
+        DispatchQueue.global(qos:.userInitiated).async {
+            let info=try? SessionIndex().folderSessions(titles:true)
+            DispatchQueue.main.async {links=info}
+        }
+    }
     @State private var query=""
     @State private var folder:String?
     @State private var kind=0
     @State private var threshold:Int64=GB
     @State private var access=0
-    @State private var challenge:LargeItem?
     @State private var confirm=false
 
+    private var live:FolderReport? {
+        guard let folder,level.report?.parent.row.path==folder else {return nil}
+        return level.report
+    }
     private var filtered:[LargeItem] {
-        browser.items.filter { row in
+        let source:[LargeItem]
+        if let live {
+            let known=Dictionary(browser.items.map{($0.path,$0)},uniquingKeysWith:{a,_ in a})
+            source=live.children.map{entry in
+                if let row=known[entry.row.path],row.inode==entry.row.inode {return row}
+                return entry.row.forInspection()
+            }
+        } else if let folder {
+            source=browser.items.filter{LargeLookup.direct($0.path,in:folder)}
+        } else {source=browser.items}
+        return source.filter {row in
             row.bytes>=threshold && (kind==0 || row.directory==(kind==2)) &&
-            (access==0 || (access==1 && row.canUnlock) || (access==2 && row.selectable)) &&
-            (query.isEmpty || row.short.localizedCaseInsensitiveContains(query)) &&
-            (folder.map{row.path.hasPrefix($0+"/")} ?? true)
+            (access==0 || (access==1 && row.selectable) || (access==2 && browser.selected.contains(row.id)) || (access==3 && !row.selectable)) &&
+            (query.isEmpty || (folder==nil ? row.short:row.name).localizedCaseInsensitiveContains(query))
         }
+    }
+    private func navigate(_ row:LargeItem) {
+        guard row.directory,!model.cleaning else {return}
+        browser.details=row
+        review.clear()
+        if folder != row.path {
+            stack.append(Position(folder:folder,query:query,kind:kind,threshold:threshold,access:access))
+        }
+        folder=row.path;query="";kind=0;threshold=minimumBytes;access=0
+        level.inspect(row.path,browser:browser,model:model)
+    }
+    private func restore(_ index:Int) {
+        guard stack.indices.contains(index) else {return}
+        let pos=stack[index]
+        stack.removeSubrange(index...)
+        folder=pos.folder;query=pos.query;threshold=pos.threshold;kind=pos.kind;access=pos.access
+        browser.details=nil; review.clear(); level.clear()
+        if let folder {focusFolder(folder)}
+    }
+    private func up() {
+        guard let folder else {return}
+        let parent=(folder as NSString).deletingLastPathComponent
+        if let i=stack.lastIndex(where:{$0.folder==parent}) {restore(i)}
+        else if let row=browser.items.first(where:{$0.directory && $0.path==parent}) {
+            if stack.count>1 {stack.removeLast()}
+            self.folder=parent; query="";kind=0;threshold=minimumBytes;access=0
+            focusFolder(row.path)
+        } else {restore(max(0,stack.count-1))}
+    }
+    private func focusFolder(_ path:String) {
+        review.clear()
+        browser.details=browser.items.first{$0.path==path} ?? live?.parent.row.forInspection()
+        level.inspect(path,browser:browser,model:model)
+    }
+    private func show(_ row:LargeItem) {
+        guard !model.cleaning else {return}
+        browser.details=browser.items.first{$0.path==row.path} ?? row.forInspection()
+        review.clear()
+        if folder != row.path {review.inspect(row.path,browser:browser,model:model)}
+    }
+    private var location:some View {
+        HStack(spacing:8) {
+            if let folder {
+                Button("全部位置"){restore(0)}
+                Button {up()} label:{Label("上一级",systemImage:"chevron.up")}
+                if stack.count>1 {
+                    Button {restore(stack.count-1)} label:{Image(systemName:"chevron.left")}.help("返回之前浏览的位置")
+                }
+                Button {if let row=live?.parent.row ?? browser.items.first(where:{$0.path==folder}) {show(row)}} label:{
+                    Text(abbreviated(folder)).lineLimit(1).truncationMode(.middle)
+                }.buttonStyle(.plain).help("显示当前目录信息")
+                Spacer()
+                if level.loading {ProgressView().controlSize(.small);Button("停止实测"){level.cancel()}}
+                else {Button("实测本层"){focusFolder(folder)}}
+            } else {
+                Text("启动磁盘").fontWeight(.medium)
+                Text("点文件夹进入下一层，点 ⓘ 查看判断依据").foregroundStyle(dim)
+                Spacer()
+                Text("文件夹含子项，避免重复计算").foregroundStyle(dim)
+            }
+        }.disabled(model.cleaning).font(.callout).padding(.horizontal,22).padding(.bottom,10)
+    }
+    private func resetFilters() {
+        query="";kind=0;access=0;threshold=folder==nil ? minimumBytes:0
+    }
+    private func reload() {
+        if !stack.isEmpty {restore(0)}
+        level.clear();review.clear();browser.start()
+    }
+    private func status(_ count:Int) -> String {
+        if let live {
+            let stamp=live.measured.formatted(date:.omitted,time:.standard)
+            return "本层实测 "+stamp+" · 显示 \(count) / \(live.children.count) 项"+(live.skipped>0 ? " · 跳过 \(live.skipped) 项":"")
+        }
+        return (folder != nil ? "本层快照":"全部位置")+" · \(count) 项 · "+browser.status
     }
     var body:some View {
         let results=filtered
@@ -29,111 +133,66 @@ struct LargeView:View {
                     Text("文件夹").tag(2)
                 }.pickerStyle(.segmented).labelsHidden().frame(width:192)
                 Picker("大小",selection:$threshold) {
+                    if folder != nil {Text("全部大小").tag(Int64(0))}
                     Text("≥ 100 MB").tag(Int64(100_000_000))
                     Text("≥ 500 MB").tag(Int64(500_000_000))
                     Text("≥ 1 GB").tag(GB)
                     Text("≥ 5 GB").tag(GB*5)
                 }.labelsHidden().frame(width:116)
-                Picker("保护状态",selection:$access) {
+                Picker("筛选",selection:$access) {
                     Text("全部状态").tag(0)
-                    Text("可解锁").tag(1)
-                    Text("已解锁").tag(2)
+                    Text("可选择").tag(1)
+                    Text("已选择").tag(2)
+                    Text("仅查看").tag(3)
                 }.labelsHidden().frame(width:112)
                 Spacer()
                 TextField("搜索名称或路径",text:$query).textFieldStyle(.roundedBorder).frame(maxWidth:240)
                 Button {browser.refreshUsage()} label:{
                     Image(systemName:"arrow.triangle.2.circlepath")
-                }.help("重新检查文件占用").disabled(model.cleaning || browser.unlocking != nil || browser.items.isEmpty)
+                }.help("重新检查文件占用").disabled(model.cleaning || browser.checking || browser.items.isEmpty)
                 if browser.running {
                     Button("停止扫描"){browser.stop()}
                 } else {
-                    Button("重新扫描"){folder=nil;browser.start()}.disabled(model.cleaning)
+                    Button("重新扫描"){reload()}.disabled(model.cleaning)
                 }
             }.padding(.horizontal,22).padding(.vertical,13)
-            HStack(spacing:8) {
-                if let folder {
-                    Button { self.folder=nil } label:{Label("全部位置",systemImage:"chevron.left")}
-                    Text(folder).lineLimit(1).truncationMode(.middle)
-                } else {
-                    Text("启动磁盘 · \(results.count) 项")
-                    Label("普通保护",systemImage:"lock.fill").foregroundStyle(teal).padding(.leading,6)
-                    Label("高风险保护",systemImage:"lock.fill").foregroundStyle(amber)
-                    Label("系统保护",systemImage:"lock.shield.fill").foregroundStyle(Color.red)
-                    Text("点击绿锁或橙锁解锁").foregroundStyle(dim)
-                }
-                Spacer()
-                if browser.hasGrants {
-                    Button("全部上锁"){browser.relock()}.disabled(model.cleaning)
-                }
-                Text("占用从大到小 ↓").foregroundStyle(dim)
-            }.font(.callout).padding(.horizontal,24).padding(.bottom,10)
+            location
             Divider()
-            if results.isEmpty {
-                VStack(spacing:12) {
-                    if browser.running {ProgressView().controlSize(.small)}
-                    else {Image(systemName:"folder.badge.questionmark").font(.largeTitle)}
-                    Text(browser.running ? "正在查找符合条件的项目…" : "没有符合条件的项目")
-                    Button("查看 100 MB 以上的全部项目") {
-                        threshold=100_000_000; access=0; query=""; folder=nil; kind=0
-                    }
-                }.foregroundStyle(dim).frame(maxWidth:.infinity,maxHeight:.infinity)
-            } else {
-                ScrollView {
-                    LazyVStack(spacing:0) {
-                        ForEach(results) { row in
-                            line(row).padding(.horizontal,24)
-                                .background(browser.selected.contains(row.path) ? teal.opacity(0.075):Color.clear)
-                            Divider().padding(.leading,54)
-                        }
-                    }
-                }.background(paper)
+            GeometryReader { geo in
+                HStack(spacing:0) {
+                    list(results).frame(maxWidth:.infinity,maxHeight:.infinity)
+                    Divider()
+                    sidebar.frame(width:min(395,max(304,geo.size.width*0.34)))
+                        .frame(maxHeight:.infinity).background(Color(nsColor:.controlBackgroundColor))
+                }
             }
             Divider()
             HStack(spacing:12) {
                 if browser.running || model.cleaning {ProgressView().controlSize(.small)}
-                Text(browser.status).foregroundStyle(dim).font(.callout).lineLimit(1)
+                Text(status(results.count)).foregroundStyle(dim).font(.callout).lineLimit(1)
                 Spacer()
                 if !browser.selected.isEmpty {
                     Button("清空选择"){browser.selected=[]}.buttonStyle(.plain).disabled(model.cleaning)
                 }
                 Text("已选 \(browser.selected.count) 项 · "+amount(browser.nominal)).monospacedDigit()
-                Button("复核清理…"){confirm=true}.buttonStyle(.borderedProminent).tint(teal).controlSize(.large)
-                    .disabled(model.cleaning || browser.unlocking != nil || browser.selected.isEmpty)
+                Button("复核清理…"){refreshLinks();confirm=true}.buttonStyle(.borderedProminent).tint(teal).controlSize(.large)
+                    .disabled(model.cleaning || browser.checking || level.loading || review.loading || browser.selected.isEmpty)
             }.padding(.horizontal,20).padding(.vertical,13).background(paper)
         }
-        .overlay(alignment:.trailing) {
-            if let row=browser.details {
-                Color.black.opacity(0.13).onTapGesture{browser.details=nil}
-                details(row).frame(width:355).background(.regularMaterial).shadow(color:.black.opacity(0.15),radius:12)
-            }
+        .onAppear {refreshLinks()}
+        .onChange(of:level.report?.measured){_,stamp in
+            if stamp != nil,threshold==minimumBytes,let first=live?.children.first,first.row.bytes<minimumBytes {threshold=0}
         }
-        .sheet(item:$challenge) { row in
-            VStack(alignment:.leading,spacing:16) {
-                Label("临时解锁高风险项目？",systemImage:"exclamationmark.triangle.fill")
-                    .font(.title2.bold()).foregroundStyle(amber)
-                Text(row.path).font(.system(.body,design:.monospaced)).textSelection(.enabled)
-                    .fixedSize(horizontal:false,vertical:true)
-                Text((row.directory ? "整个文件夹及其内容 · ":"文件 · ")+amount(row.bytes)).fontWeight(.semibold)
-                Text(row.warning).fixedSize(horizontal:false,vertical:true)
-                Text("只解锁这一项。解锁后需手动勾选，再复核清理。"+(row.directory ? "选择文件夹会一起处理所有子项。":"")+"重新扫描或退出应用后恢复保护。")
-                    .foregroundStyle(dim).fixedSize(horizontal:false,vertical:true)
-                HStack {
-                    Spacer()
-                    Button("取消"){challenge=nil}.keyboardShortcut(.cancelAction)
-                    Button("确认临时解锁"){
-                        challenge=nil
-                        browser.unlock(row,confirmed:true)
-                    }.buttonStyle(.borderedProminent).tint(amber)
-                }
-            }.padding(24).frame(width:475)
+        .onDisappear {level.clear();review.clear();browser.details=nil}
+        .onChange(of:browser.details?.id){_,id in if id==nil {review.clear()}}
+        .onChange(of:model.cleaning){_,busy in
+            level.clear();review.clear()
+            if !busy,let folder {level.inspect(folder,browser:browser,model:model)}
         }
-        .alert("无法解锁",isPresented:Binding(get:{browser.message != nil},set:{if !$0 {browser.message=nil}})) {
-            Button("知道了"){browser.message=nil}
-        } message:{Text(browser.message ?? "")}
         .sheet(isPresented:$confirm) {
             VStack(alignment:.leading,spacing:14) {
                 Text("复核 \(browser.chosen.count) 项 · "+amount(browser.nominal)).font(.title2.bold())
-                Text("手选文件和文件夹会整体移入废纸篓。专用命令可能永久移除缓存或设备数据。执行前将复查占用，处理后全部上锁。")
+                Text("手选文件和文件夹会整体移入废纸篓。专用命令可能永久移除缓存或设备数据。执行前复查路径、文件大小及占用。")
                     .foregroundStyle(dim).fixedSize(horizontal:false,vertical:true)
                 ScrollView {
                     VStack(alignment:.leading,spacing:10) {
@@ -147,7 +206,10 @@ struct LargeView:View {
                             if row.level == .sensitive {
                                 Label(row.directory ? "高风险 · 整个文件夹及其内容":"高风险文件",systemImage:"exclamationmark.triangle.fill")
                                     .foregroundStyle(amber).fontWeight(.semibold)
-                                Text(row.warning).font(.callout)
+                                Text(FileAdvice.describe(row).impact).font(.callout)
+                            }
+                            if FolderLinks.relevant(row.path) {
+                                SessionEvidence(path:row.path,sessions:links?.sessions(row.path),lastWrite:row.modified)
                             }
                             Text(row.path).textSelection(.enabled).fixedSize(horizontal:false,vertical:true)
                             if row.target?.action != .manual {Text(row.target?.impact ?? "").font(.caption).foregroundStyle(dim)}
@@ -165,110 +227,157 @@ struct LargeView:View {
         }
     }
 
+    private func list(_ results:[LargeItem])->some View {
+        VStack(spacing:0) {
+            if let note=level.note {Text(note).font(.callout).foregroundStyle(amber).padding(8)}
+            HStack {
+                Text((folder==nil ? "全部位置":"仅本层")+" · \(results.count) 项")
+                Spacer()
+                Text("占用从大到小 ↓")
+            }.font(.caption).foregroundStyle(dim).padding(.horizontal,17).padding(.vertical,8)
+            Divider()
+            if results.isEmpty {
+                VStack(spacing:12) {
+                    if browser.running || level.loading {ProgressView().controlSize(.small)}
+                    else {Image(systemName:"folder.badge.questionmark").font(.largeTitle)}
+                    Text(browser.running || level.loading ? "正在检查本层项目…" : "没有符合条件的项目")
+                    if !level.loading && (threshold>0 || kind != 0 || access != 0 || !query.isEmpty) {
+                        Button(folder==nil ? "查看 100 MB 以上的全部项目":"显示本层所有大小"){resetFilters()}
+                    }
+                }.foregroundStyle(dim).frame(maxWidth:.infinity,maxHeight:.infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing:0) {
+                        ForEach(results) { row in
+                            line(row).padding(.horizontal,15)
+                                .background(browser.details?.id==row.id ? teal.opacity(0.12):browser.selected.contains(row.path) ? teal.opacity(0.065):Color.clear)
+                            Divider().padding(.leading,43)
+                        }
+                    }
+                }.id(folder)
+            }
+        }.background(paper)
+    }
     private func line(_ row:LargeItem) -> some View {
         let on=browser.selected.contains(row.path)
-        return HStack(spacing:12) {
+        let facts=live?.children.first(where:{$0.row.path==row.path})
+        let advice=FileAdvice.describe(row)
+        let recent=facts?.sessions?.first ?? links?.sessions(row.path)?.first
+        return HStack(spacing:9) {
             if row.selectable {
-                Button {browser.toggle(row)} label:{
-                    Image(systemName:on ? "checkmark.square.fill":"square")
-                        .font(.system(size:17)).foregroundStyle(on ? teal:dim).frame(width:19)
-                }.buttonStyle(.plain).disabled(model.cleaning).accessibilityLabel("选择 "+row.name)
+                Toggle("",isOn:Binding(get:{on},set:{value in
+                    if value != browser.selected.contains(row.id) {browser.toggle(row)}
+                })).toggleStyle(.checkbox).labelsHidden().frame(width:18)
+                    .disabled(model.cleaning || browser.checking || level.loading || review.loading)
+                    .accessibilityLabel("选择 "+row.name)
             } else {
-                Button {activateLock(row)} label:{
-                    if browser.unlocking==row.id {
-                        ProgressView().controlSize(.small).frame(width:19)
-                    } else {
-                        Image(systemName:row.canUnlock ? "lock.fill":"lock.shield.fill")
-                            .foregroundStyle(tint(row)).frame(width:19,height:28).contentShape(Rectangle())
-                    }
-                }.buttonStyle(.plain).help(row.lock ?? (row.level.rawValue+" · 点击临时解锁"))
-                    .accessibilityLabel((row.canUnlock ? "解锁 ":"查看保护原因 ")+row.name)
-                    .disabled(model.cleaning || browser.unlocking != nil)
+                Color.clear.frame(width:18,height:18)
             }
-            Button {browser.details=row} label:{
-                HStack(spacing:12) {
+            Button {if row.directory {navigate(row)} else {show(row)}} label:{
+                HStack(spacing:9) {
                     Image(systemName:row.directory ? "folder.fill":"doc.fill")
-                        .font(.system(size:20)).foregroundStyle(row.directory ? Color.accentColor:teal).frame(width:26)
+                        .font(.system(size:18)).foregroundStyle(row.directory ? Color.accentColor:teal).frame(width:22)
                     VStack(alignment:.leading,spacing:4) {
                         Text(row.name).lineLimit(1).fontWeight(.medium).truncationMode(.middle)
-                        Text(row.short).lineLimit(1).truncationMode(.middle).font(.caption).foregroundStyle(dim)
-                    }
-                    Spacer(minLength:4)
-                    Text(row.selectable ? "已解锁" : (row.lock ?? row.level.rawValue))
-                        .foregroundStyle(row.selectable ? teal : (row.canUnlock ? tint(row):dim))
-                        .font(.callout).lineLimit(1).frame(width:145,alignment:.trailing)
-                    VStack(alignment:.trailing,spacing:2) {
-                        Text((row.incomplete ? "≥ ":"")+amount(row.bytes)).fontWeight(.semibold).monospacedDigit()
-                        if let old=browser.previous[row.path],!row.incomplete,old != row.bytes {
-                            Text(amount(row.bytes-old,signed:true)).font(.caption).foregroundStyle(old<row.bytes ? amber:teal)
+                        if let recent {
+                            Text(recent.display+" · 闲置 "+String(recent.idle)+" 天").font(.caption).foregroundStyle(teal).lineLimit(1)
                         }
-                    }.frame(width:114,alignment:.trailing)
-                    Image(systemName:"chevron.right").foregroundStyle(.tertiary)
+                        Text(folder==nil ? row.short:(facts?.advice.role ?? advice.role)+" · "+(facts.map{String($0.files)+" 个文件"} ?? "快照"))
+                            .lineLimit(1).truncationMode(.middle).font(.caption).foregroundStyle(dim)
+                    }.frame(maxWidth:.infinity,alignment:.leading)
+                    VStack(alignment:.trailing,spacing:4) {
+                        HStack(spacing:5) {
+                            if let old=browser.previous[row.path],!row.incomplete,old != row.bytes {
+                                Text(amount(row.bytes-old,signed:true)).font(.caption).foregroundStyle(old<row.bytes ? amber:teal)
+                            }
+                            Text((row.incomplete ? "≥ ":"")+amount(row.bytes)).fontWeight(.semibold).monospacedDigit()
+                        }
+                        Text(row.lock ?? facts?.decision ?? advice.decision)
+                            .foregroundStyle(row.level == .sensitive ? amber:dim).font(.caption).lineLimit(1)
+                    }.frame(maxWidth:171,alignment:.trailing)
+                    Image(systemName:"chevron.right").font(.caption).foregroundStyle(dim).opacity(row.directory ? 1:0)
                 }.contentShape(Rectangle())
-            }.buttonStyle(.plain).help(row.path)
-        }.padding(.vertical,8)
+            }.buttonStyle(.plain).help(row.path).disabled(model.cleaning)
+                .accessibilityLabel((row.directory ? "进入 ":"文件详情 ")+row.name)
+            Button {show(row)} label:{Image(systemName:"info.circle").font(.title3).foregroundStyle(dim)}
+                .buttonStyle(.plain).help("在右栏查看影响").accessibilityLabel("查看详情 "+row.name)
+        }.padding(.vertical,9)
     }
-    private func tint(_ row:LargeItem) -> Color {
-        switch row.level {
-        case .ordinary:return teal
-        case .sensitive:return amber
-        case .system:return .red
+    @ViewBuilder private var sidebar:some View {
+        if let row=browser.details {
+            details(row).id(row.path)
+        } else {
+            VStack(alignment:.leading,spacing:14) {
+                Label("项目详情",systemImage:"sidebar.right").font(.headline)
+                Divider()
+                Text("点文件夹进入下一层，点文件查看详情。")
+                Text("点行尾的 ⓘ 可以留在当前列表，查看文件类型、最近活动、占用进程和清理影响。")
+                Text("勾选只加入待复核清单。选择整个文件夹也会包含没有显示的小文件。").foregroundStyle(dim)
+                Spacer()
+            }.fixedSize(horizontal:false,vertical:false).padding(18).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
         }
     }
-    private func activateLock(_ row:LargeItem) {
-        guard row.canUnlock else {browser.details=row;return}
-        if row.level == .sensitive {challenge=row}
-        else {browser.unlock(row)}
-    }
     private func details(_ row:LargeItem) -> some View {
-        VStack(alignment:.leading,spacing:14) {
+        let reader=row.path==folder ? level:review
+        let report=reader.report?.parent.row.path==row.path ? reader.report:nil
+        let advice=FileAdvice.describe(row)
+        return VStack(alignment:.leading,spacing:10) {
             HStack {
-                Text(row.directory ? "文件夹":"文件").foregroundStyle(dim)
+                Label(row.directory ? "文件夹详情":"文件详情",systemImage:row.directory ? "folder":"doc")
+                    .foregroundStyle(dim).font(.callout)
                 Spacer()
-                Button {browser.details=nil} label:{Image(systemName:"xmark.circle.fill").font(.title2)}
-                    .buttonStyle(.plain).keyboardShortcut(.cancelAction)
+                if row.directory && row.path != folder {
+                    Button("进入文件夹"){navigate(row)}.disabled(model.cleaning)
+                }
             }
             ScrollView {
-                VStack(alignment:.leading,spacing:13) {
-                    Text(row.name).font(.title3.bold()).textSelection(.enabled)
-                    Text((row.incomplete ? "至少 ":"")+amount(row.bytes)).font(.title.bold())
-                    if let date=row.modified {Text("修改于 "+date.formatted(date:.abbreviated,time:.shortened)).foregroundStyle(dim)}
-                    Divider()
-                    Label(row.level.rawValue+(row.selectable ? " · 本次已解锁":""),systemImage:row.selectable ? "lock.open.fill":"lock.fill")
-                        .foregroundStyle(tint(row)).fontWeight(.medium)
+                VStack(alignment:.leading,spacing:12) {
+                    Text(row.name).font(.title3.bold()).textSelection(.enabled).lineLimit(3)
+                    HStack(alignment:.firstTextBaseline) {
+                        Text((row.incomplete ? "≥ ":"")+amount(row.bytes)).font(.title.bold())
+                        Text(report==nil ? "扫描记录":"本次实测").foregroundStyle(dim).font(.caption)
+                    }
+                    Text(row.short).textSelection(.enabled).font(.system(.caption,design:.monospaced))
+                        .fixedSize(horizontal:false,vertical:true)
                     if let reason=row.lock {
-                        Text(reason).foregroundStyle(dim)
-                        if row.target != nil && reason != "缺少匹配的 pnpm" {
-                            Button("重新检查占用"){browser.refreshUsage()}.disabled(browser.unlocking != nil || model.cleaning)
+                        Label(reason,systemImage:"info.circle").foregroundStyle(amber)
+                    }
+                    Divider()
+                    GitLookupView(path:row.path).id(row.path)
+                    if FolderLinks.relevant(row.path) {
+                        SessionEvidence(path:row.path,sessions:report?.parent.sessions ?? links?.sessions(row.path),
+                                        lastWrite:report?.parent.latest ?? row.modified)
+                    }
+                    if let report {
+                        FolderDecision(report:report) {child in
+                            if child.directory {navigate(child)} else {show(child)}
                         }
+                    } else {
+                        Text(advice.role+" · "+advice.decision).fontWeight(.medium).foregroundStyle(teal)
+                        Text(advice.impact)
+                        Text(advice.next).foregroundStyle(dim)
+                        if reader.loading {ProgressView("核对内容和占用…").controlSize(.small);Button("停止实测"){reader.cancel()}}
+                        if let note=reader.note {Text(note).foregroundStyle(amber)}
                     }
-                    if row.level == .sensitive {Text(row.warning).foregroundStyle(dim)}
-                    if row.canUnlock,let target=row.target {
-                        Text(target.action.label).bold()
-                        Text(target.impact).foregroundStyle(dim).lineSpacing(3)
-                    }
-                    Text(row.path).textSelection(.enabled).font(.system(.callout,design:.monospaced))
-                    Button("在访达中显示"){NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:row.path)])}
-                    if row.directory {
-                        Button("查看此目录下的大项") {
-                            folder=row.path; query=""; kind=0; threshold=100_000_000
-                            access=0; browser.details=nil
+                    if row.selectable,let target=row.target {
+                        Divider()
+                        Label(target.action.label,systemImage:row.level == .sensitive ? "exclamationmark.triangle":"info.circle")
+                            .foregroundStyle(row.level == .sensitive ? amber:dim)
+                        if target.action == .manual {
+                            Text(row.directory ? "整目录移入废纸篓，包括筛选范围外的文件。":"移入废纸篓后可在清空前放回。").font(.callout)
                         }
                     }
                 }.frame(maxWidth:.infinity,alignment:.leading)
             }
-            if row.selectable {
-                HStack {
-                    Button("重新上锁"){browser.relock(row.path)}
-                    Spacer()
-                    Button(browser.selected.contains(row.path) ? "取消选择":"选择此项") {
-                        browser.toggle(row);browser.details=nil
-                    }.buttonStyle(.borderedProminent).tint(teal)
-                }.disabled(model.cleaning)
-            } else if row.canUnlock {
-                Button(browser.unlocking==row.path ? "核查占用中…":"临时解锁此项"){activateLock(row)}
-                    .buttonStyle(.borderedProminent).tint(tint(row)).disabled(model.cleaning || browser.unlocking != nil)
+            Divider()
+            HStack {
+                Button("在访达中显示"){NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:row.path)])}
+                Spacer()
+                if row.selectable {
+                    Button(browser.selected.contains(row.path) ? "取消选择":"选择此项"){browser.toggle(row)}
+                        .disabled(model.cleaning || browser.checking || review.loading || level.loading)
+                } else {Text("仅查看").foregroundStyle(dim).font(.callout)}
             }
-        }.padding(21).frame(maxHeight:.infinity)
+        }.padding(16)
     }
 }

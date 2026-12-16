@@ -64,7 +64,7 @@ struct Dashboard:View {
         .onChange(of:sessions.removed) { _, paths in
             guard !paths.isEmpty else {return}
             if browser.running {browser.stop()}
-            browser.relock()
+            browser.clearSelection()
             browser.details=nil
             browser.items.removeAll { row in paths.contains{covers($0,row.path) || covers(row.path,$0)} }
             browser.status="会话已处理 · 重新扫描可刷新占用"
@@ -72,7 +72,7 @@ struct Dashboard:View {
         .onChange(of:trees.removedPaths) { _,paths in
             guard !paths.isEmpty else {return}
             if browser.running {browser.stop()}
-            browser.relock()
+            browser.clearSelection()
             browser.details=nil
             browser.items.removeAll { row in paths.contains{covers($0,row.path) || covers(row.path,$0)} }
             browser.status="工作树已清理 · 重新扫描可刷新目录占用"

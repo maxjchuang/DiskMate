@@ -79,6 +79,46 @@ with tempfile.TemporaryDirectory(prefix=".diskmate-test-",dir=Path.home()) as tm
         assert info["protocolVersion"]=="2025-06-18"
         rpc("notifications/initialized",{})
         assert len(rpc("tools/list",{},1)["tools"])==11
+        # Deliberately stale parent sizes. No payloads or arbitrary paths are accepted by MCP.
+        case=home/"Documents/Codex/2026-01-01/mock"
+        for kind,n in [("work",8192),("outputs",65536)]:
+            (case/kind).mkdir(parents=True)
+            (case/kind/"artifact.bin").write_bytes(os.urandom(n))
+        (case/"secret-link").symlink_to(home/"manual")
+        (home/"support").mkdir(exist_ok=True)
+        sizes={str(case.parent):2400000000,str(case):2400000000,str(case/"outputs"):1100000000}
+        (home/"support/Large.json").write_text(json.dumps(sizes))
+        import sqlite3
+        (home/".codex").mkdir()
+        with sqlite3.connect(home/".codex/state_5.sqlite") as db:
+            db.execute("CREATE TABLE threads(cwd TEXT,created_at INT, updated_at INT, recency_at INT, archived_at INT, title TEXT, name TEXT, is_pinned INT, id TEXT, agent_nickname TEXT, archived INT, rollout_path TEXT)")
+            db.execute("INSERT INTO threads VALUES (?,1,2,3,NULL,'PRIVATE TITLE',NULL,1,'sample-id',NULL,0,'')",(str(case),))
+        items=tool("large",{})["items"]
+        folder=next(x["id"] for x in items if x["path"].endswith("/mock"))
+        day=next(x["id"] for x in items if x["path"].endswith("/2026-01-01"))
+        assert tool("large",{"id":day,"snapshot":True})["total"]==1
+        with (case/"work/artifact.bin").open("rb"):
+            result=tool("large",{"id":folder})
+            assert "PRIVATE TITLE" not in json.dumps(result)
+            assert result["item"]["partial"] and result["skipped"]==1 and result["item"]["inUse"],result
+            assert result["item"]["relatedSessionCount"]==1
+            assert [x["name"] for x in result["items"]]==["outputs","work"]
+            assert all(not x["eligible"] for x in result["items"])
+            assert result["items"][1]["inUse"] and not result["items"][0]["inUse"]
+            assert result["items"][0]["deltaBytes"]<0
+            nested=result["items"][1]["id"]
+        work=cli("large","--id",nested,"--titles")
+        assert work["item"]["sessionTitles"]==["PRIVATE TITLE"]
+        assert work["item"]["pinnedCount"]==1
+        assert work["sessions"][0]["id"]=="sample-id" and work["sessions"][0]["title"]=="PRIVATE TITLE"
+        assert work["item"]["sessionRisk"]=="高风险 · 保留"
+        assert work["item"]["role"]=="Codex 工作文件"
+        assert work["total"]==1 and work["items"][0]["name"]=="artifact.bin"
+        assert tool("large",{"id":work["items"][0]["id"]})["total"]==0
+        tool("large",{"id":folder+"/../manual"},True)
+        tool("large",{"id":folder+"-0000000000000000"},True)
+        tool("plan",{"ids":[folder]},True)
+        print("OK direct children, ranking, live size, scoped activity, omitted links, private titles and ID isolation")
         tool("trends", {"hours":2},True)
         assert tool("trends",{"hours":168})["sampleCount"]==0
         account="1"*32

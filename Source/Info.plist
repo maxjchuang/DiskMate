@@ -5,15 +5,15 @@
 <key>CFBundleExecutable</key><string>DiskMate</string>
 <key>CFBundleName</key><string>DiskMate</string>
 <key>CFBundleDisplayName</key><string>DiskMate</string>
-<key>CFBundleVersion</key><string>19</string>
-<key>CFBundleShortVersionString</key><string>1.14.0</string>
+<key>CFBundleVersion</key><string>20</string>
+<key>CFBundleShortVersionString</key><string>1.15.0</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
 <key>LSUIElement</key><true/>
 <key>NSRemovableVolumesUsageDescription</key><string>发现已挂载本地磁盘上的 Git 工作树并核查合入状态。</string>
-<key>NSDownloadsFolderUsageDescription</key><string>统计下载目录占用，可在解锁、勾选并复核后将所选项目移到废纸篓。</string>
-<key>NSDesktopFolderUsageDescription</key><string>在大文件扫描时统计桌面占用，桌面文件需单独解锁并确认后移到废纸篓。</string>
-<key>NSDocumentsFolderUsageDescription</key><string>在大文件扫描和完整统计时计算文稿占用，仅在单独解锁并确认后将选中的文稿移到废纸篓。</string>
+<key>NSDownloadsFolderUsageDescription</key><string>统计下载目录占用，可在勾选并复核后将所选项目移到废纸篓。</string>
+<key>NSDesktopFolderUsageDescription</key><string>在大文件扫描时统计桌面占用，桌面文件需勾选并确认后移到废纸篓。</string>
+<key>NSDocumentsFolderUsageDescription</key><string>在大文件扫描和完整统计时计算文稿占用，仅在复核并确认后将选中的文稿移到废纸篓。</string>
 <key>CFBundleIconFile</key><string>DiskMate</string>
 </dict></plist>

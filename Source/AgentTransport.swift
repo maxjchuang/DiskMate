@@ -10,12 +10,14 @@ enum AgentTransport {
             self.name=name; self.description=description; self.options=options; self.required=required
         }
         var json:JSONObject {
-            let schema:JSONObject=["type":"object","properties":Dictionary(uniqueKeysWithValues:options.map{($0,field($0))}),
+            var fields=Dictionary(uniqueKeysWithValues:options.map{($0,field($0))})
+            if name=="large" {fields["id"]?["maxLength"]=200}
+            let schema:JSONObject=["type":"object","properties":fields,
                                    "required":required,"additionalProperties":false]
             let readOnly = !["execute","plan","worktrees"].contains(name)
             return ["name":"diskmate_"+name,"description":description,"inputSchema":schema,
                     "annotations":["readOnlyHint":readOnly,"destructiveHint":name=="execute",
-                                   "openWorldHint":name=="worktrees","idempotentHint":readOnly]]
+                                   "openWorldHint":["worktrees","large"].contains(name),"idempotentHint":readOnly]]
         }
     }
     static let paging=["limit","offset"]
@@ -24,7 +26,7 @@ enum AgentTransport {
         Tool("lark","只读统计飞书占用。candidates 单列普通 HTTP 和编译缓存，需明确授权并指定 ID。网页离线存储、聊天和附件受保护。"),
         Tool("status","读取启动盘真实可用字节、总量、虚拟内存和版本。"),
         Tool("scan","并发扫描高频大户，返回清理影响、锁定原因和相对上次体检的增减。full 加入慢速目录，safe 仅核查可重建缓存。",["full","safe"]+paging),
-        Tool("large","只读列出上一次完整扫描的大文件和目录。目录含子项，体积不可相加。",paging),
+        Tool("large","列出大项及 ID。传 id 实测该项、直接子项和保留建议。snapshot 仅查快照。按最后活跃时间返回关联会话与风险。titles 附带标题，sessionOffset 翻页。verify 对指定工作树查询 MR/PR。全程只读。",["id","titles","snapshot","sessionOffset","verify"]+paging),
         Tool("analyze","按 scan 返回的 ID 实时重查影响、体积、占用与保护状态。",["id"],["id"]),
         Tool("worktrees","核对已登记的 Git 工作树。bytes 只计可重建依赖。discover 刷新本机登记缓存，measure 实测整树，verify 仅针对一个 ID 并可能联系 MR/PR 服务。",["id","measure","discover","verify"]+paging),
         Tool("sessions","只读分析 Codex 工作目录和会话，不读取对话正文。按 ID 返回标题及关联关系。files 仅列出指定工作目录文件。",["id","days","titles","files"]+paging),
@@ -39,14 +41,14 @@ enum AgentTransport {
         case "target","minimumFree": return ["type":"integer","minimum":1,"maximum":9_000_000_000_000_000,"description":"字节，1 GB = 1000000000"]
         case "hours": return ["type":"integer","enum":[1,24,168],"minimum":1,"maximum":168]
         case "limit": return ["type":"integer","minimum":1,"maximum":100]
-        case "offset","days": return ["type":"integer","minimum":0,"maximum":10_000_000]
+        case "offset","days","sessionOffset": return ["type":"integer","minimum":0,"maximum":10_000_000]
         default: return ["type":"boolean"]
         }
     }
     static func validate(_ tool:Tool,_ args:JSONObject) throws {
         guard Set(args.keys).isSubset(of:tool.options),Set(tool.required).isSubset(of:args.keys) else {throw Problem("参数缺失或不支持")}
         func isID(_ value:String)->Bool {
-            value.utf8.count<=80 && value.allSatisfy{$0.isASCII && ($0.isLetter || $0.isNumber || $0=="-")} && !value.isEmpty
+            value.utf8.count<=(tool.name=="large" ? 200:80) && value.allSatisfy{$0.isASCII && ($0.isLetter || $0.isNumber || $0=="-")} && !value.isEmpty
         }
         for (key,value) in args {
             let schema=field(key)
@@ -97,18 +99,7 @@ enum AgentTransport {
         case "analyze":
             guard let id,let item=Agent.caches(full:true,ids:[id]).first else {throw Problem("项目已消失或 ID 不存在")}
             return item.json
-        case "large":
-            let sizes=try Agent.snapshot("Large.json",[String:Int64].self)
-            let rows=sizes.sorted{$0.value==$1.value ? $0.key<$1.key:$0.value>$1.value}
-            var result=Agent.page(rows,args){ pair in
-                ["path":abbreviated(pair.key),"bytes":pair.value,"eligible":false,
-                 "directory":(metadata(pair.key)?.st_mode ?? 0) & S_IFMT == S_IFDIR]
-            }
-            if let st=metadata(Agent.support.appendingPathComponent("Large.json").path) {
-                result["snapshotAt"]=agentDate(Date(timeIntervalSince1970:Double(st.st_mtimespec.tv_sec)))
-            }
-            result["notice"]="历史快照，目录包含子项，大小不可直接相加。"
-            return result
+        case "large": return try LargeLookup.query(args)
         case "worktrees":
             guard !flag("verify") || id != nil else {throw Problem("远端核验必须提供单个工作树 ID")}
             let (rows,missed)=try Agent.trees(discover:flag("discover"),ids:id.map{Set([$0])},measure:flag("measure"),verify:flag("verify"))
