@@ -68,6 +68,7 @@ struct SessionFileView:View {
                     Spacer()
                     Text("\(rows.count) 个文件 · "+amount(rows.reduce(0){$0+$1.bytes})).monospacedDigit()
                 }.font(.callout)
+                if let warning=item.caution {Text(warning).foregroundStyle(amber).font(.callout)}
                 if let reason=blocked {Label(reason,systemImage:"info.circle").foregroundStyle(amber)}
                 else if stage>0 {
                     Text("所选文件可能被多个会话引用。仅移动下列文件，可在废纸篓放回。清空前仍占用空间。")

@@ -192,7 +192,7 @@ struct SessionView:View {
                         Text("闲置 \(item.days) 天").foregroundStyle(dim)
                     }.font(.caption)
                     HStack {
-                        Text(reason ?? (scratch ? "移入废纸篓 · 保留对话":"永久删除会话")).foregroundStyle(reason == nil ? amber:dim)
+                        Text(reason ?? item.caution ?? (scratch ? "移入废纸篓 · 保留对话":"永久删除会话")).foregroundStyle(reason == nil ? amber:dim)
                             .lineLimit(1)
                         Spacer()
                         Text(scratch ? item.title:item.detail).lineLimit(1).truncationMode(.middle)

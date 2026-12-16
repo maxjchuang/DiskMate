@@ -61,7 +61,7 @@ enum Agent {
         let d=try disk()
         return ["version":appVersion,"freeBytes":d.free,"totalBytes":d.total,"vmBytes":d.vm,
                 "measuredAt":agentDate(Date()),"planLifetimeSeconds":600,
-                "allowed":["rebuildableCache","idleDependenciesByID","larkBrowserCacheByID"]]
+                "allowed":["rebuildableCache","idleDependenciesByID","larkBrowserCacheByID","archivedBlockedWorkByID"]]
     }
 
     static func caches(full:Bool=false, ids:Set<String>?=nil, safeOnly:Bool=false) -> [AgentItem] {
@@ -197,6 +197,11 @@ enum Agent {
             var info:JSONObject=["id":agentID("session",row.id),"kind":row.part.rawValue,"bytes":row.bytes,
                 "idleDays":row.days,"archived":row.archived,"eligible":false,"relations":graph.relationLabel(row),
                 "sharedCount":graph.sharedIDs(row).count,"lastActivity":agentDate(row.date)]
+            if row.needsDecision && inventory.protectionError==nil {
+                info["eligible"]=true
+                info["warning"]=row.caution
+                info["action"]="仅将 work 移入废纸篓，保留对话、目标和 outputs。需单独授权。"
+            }
             info["lock"]=row.lock ?? inventory.protectionError ?? (row.days<7 ? "最近 7 天有活动":nil)
             if id != nil || args["titles"] as? Bool==true {info["title"]=graph.title(for:row)}
             if id != nil {

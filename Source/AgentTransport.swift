@@ -29,9 +29,9 @@ enum AgentTransport {
         Tool("large","列出大项及 ID。days 筛选至少闲置的整天数，快照目录为估算。传 id 实测该项、直接子项和保留建议。snapshot 仅查快照。按最后活跃时间返回关联会话与风险。titles 附带标题，sessionOffset 翻页。verify 对指定工作树查询 MR/PR。全程只读。",["id","titles","snapshot","sessionOffset","verify","days"]+paging),
         Tool("analyze","按 scan 返回的 ID 实时重查影响、体积、占用与保护状态。",["id"],["id"]),
         Tool("worktrees","核对已登记的 Git 工作树。bytes 只计可重建依赖。discover 刷新本机登记缓存，measure 实测整树，verify 仅针对一个 ID 并可能联系 MR/PR 服务。",["id","measure","discover","verify"]+paging),
-        Tool("sessions","只读分析 Codex 工作目录和会话，不读取对话正文。按 ID 返回标题及关联关系。files 仅列出指定工作目录文件。",["id","days","titles","files"]+paging),
-        Tool("plan","生成十分钟有效的单次清理计划，不清理。默认仅可重建缓存。ids 可指定缓存或已核验的闲置工作树依赖。飞书缓存只接受明确授权的 lark-http 或 lark-code ID。target 为额外释放字节，minimumFree 为期望可用字节。",["ids","target","minimumFree"]),
-        Tool("execute","仅在用户已授权方案对应范围后传 confirm=true。永久清理计划中的缓存或闲置依赖，执行前复核，失败即停。不可传路径。",["plan","confirm"],["plan","confirm"]),
+        Tool("sessions","只读分析 Codex 工作目录和会话，eligible 的受阻归档工作目录须单独授权，不读取对话正文。按 ID 返回标题及关联关系。files 仅列出指定工作目录文件。",["id","days","titles","files"]+paging),
+        Tool("plan","生成十分钟有效的单次清理计划，不清理。默认仅可重建缓存。ids 可指定缓存或已核验的闲置工作树依赖。飞书缓存只接受明确授权的 lark-http 或 lark-code ID。已授权的受阻归档工作目录只能单独传一个 session ID，不能搭配目标。target 为额外释放字节，minimumFree 为期望可用字节。",["ids","target","minimumFree"]),
+        Tool("execute","仅在用户已授权方案对应范围后传 confirm=true。清理计划中的缓存或闲置依赖，单独指定的受阻归档工作目录仅移入废纸篓，执行前复核，失败即停。不可传路径。",["plan","confirm"],["plan","confirm"]),
         Tool("history","读取最近 60 次应用体检空间和最近 20 次 Agent 执行结果。")
     ]
     static func field(_ name:String) -> JSONObject {

@@ -262,6 +262,34 @@ with tempfile.TemporaryDirectory(prefix=".diskmate-test-",dir=Path.home()) as tm
         assert not code.exists()
         assert_protected()
         print("OK changed cache rejection, staged rollback, explicit scoped cleanup and unchanged chats/files")
+        # Archived scratch with a blocked goal is a manual candidate, never its conversation.
+        import uuid
+        uid=str(uuid.uuid4())
+        log=home/".codex/archived_sessions"/("rollout-2026-01-01T00-00-00-"+uid+".jsonl")
+        log.parent.mkdir()
+        log.write_bytes(b"fixture")
+        for path in [log,case/"work/artifact.bin",case/"work"]:
+            os.utime(path,(past,past))
+        with sqlite3.connect(home/".codex/state_5.sqlite") as db:
+            db.execute("ALTER TABLE threads ADD COLUMN daybreak_enabled INT DEFAULT 0")
+            db.execute("ALTER TABLE threads ADD COLUMN attached_thread_parent_id TEXT")
+            db.execute("CREATE TABLE thread_spawn_edges(parent_thread_id TEXT,child_thread_id TEXT)")
+            db.execute("UPDATE threads SET archived=1,is_pinned=0,id=?,rollout_path=?",(uid,str(log)))
+        with sqlite3.connect(home/".codex/goals_1.sqlite") as db:
+            db.execute("CREATE TABLE thread_goals(thread_id TEXT,status TEXT,updated_at_ms INT)")
+            db.execute("INSERT INTO thread_goals VALUES (?,'blocked',?)",(uid,int(past*1000)))
+        inventory=tool("sessions",{})["items"]
+        candidate=next(row for row in inventory if row["kind"]=="工作文件")
+        assert candidate["eligible"] and "warning" in candidate,inventory
+        assert all(not x["eligible"] for x in inventory if x["kind"]=="会话记录")
+        cid=candidate["id"]
+        tool("plan",{"ids":[cid],"target":1},True)
+        key=tool("plan",{"ids":[cid]})["plan"]
+        with sqlite3.connect(home/".codex/goals_1.sqlite") as db:
+            db.execute("UPDATE thread_goals SET status='active'")
+        tool("execute",{"plan":key,"confirm":True},True)
+        assert log.exists() and (case/"work").exists() and (case/"outputs").exists()
+        print("OK blocked goal, archived scratch only, reject resumed goals and target-based cleanup")
         server.stdin.close()
         assert server.wait(timeout=5)==0
         print("OK occupancy recheck, stale plan rejection, isolated cleanup, history and replay")

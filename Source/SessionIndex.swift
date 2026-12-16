@@ -73,6 +73,9 @@ struct SessionItem:Identifiable,Equatable {
     let inode:ino_t
     let modified:Int64
     let lock:String?
+    var blockedGoalStamp:Int64?=nil
+    var needsDecision:Bool {part == .scratch && blockedGoalStamp != nil && lock==nil}
+    var caution:String? {needsDecision ? "目标受阻 · 续做可能需要重建工作文件":nil}
     var id:String {part == .scratch ? path:ids[0]}
     var short:String {path.hasPrefix(home+"/") ? "~"+path.dropFirst(home.count):path}
     var days:Int {max(0,Int(Date().timeIntervalSince1970-Double(last))/86400)}
@@ -182,13 +185,25 @@ struct SessionIndex {
         let usage=Usage()
         var held=Set<String>()
         var goals=Set<String>()
+        var blocked=[String:Int64]()
         do {
             held=try protectedIDs()
-            goals=try auxiliary("goals_1.sqlite","SELECT thread_id FROM thread_goals WHERE status NOT IN ('complete','completed','cancelled')")
-            held.formUnion(goals)
+            let url=root.appendingPathComponent("goals_1.sqlite")
+            if metadata(url.path) != nil || errno != ENOENT {
+                let rows=try SessionDB(url).rows("SELECT thread_id,status,updated_at_ms FROM thread_goals WHERE status IS NULL OR status NOT IN ('complete','completed','cancelled')")
+                for row in rows {
+                    goals.insert(row[0])
+                    if row[1]=="blocked",let stamp=Int64(row[2]),stamp>0 {blocked[row[0]]=stamp}
+                    else {held.insert(row[0])}
+                }
+            }
         } catch {inventory.protectionError="活动状态无法核实，请刷新后重试"}
         if !usage.valid {inventory.protectionError="无法确认文件占用，请稍后刷新"}
         let edges=try state.rows("SELECT parent_thread_id,child_thread_id FROM thread_spawn_edges UNION SELECT attached_thread_parent_id,id FROM threads WHERE attached_thread_parent_id IS NOT NULL")
+        // Keep goal protection on conversations and linked threads. Only an
+        // isolated archived scratch directory can qualify for manual review.
+        let connected=Set(edges.flatMap{$0})
+        for id in goals where connected.contains(id) {held.insert(id)}
         let childCount=Dictionary(grouping:edges,by:{$0[0]}).mapValues(\.count)
         let all=try state.rows("""
             SELECT id,rollout_path,cwd,substr(coalesce(nullif(name,''),nullif(title,''),''),1,120),
@@ -260,15 +275,19 @@ struct SessionIndex {
             }
             guard measured.bytes>0 else {continue}
             let ids=group.map{$0.id}.sorted()
-            let last=max(group.map{$0.last}.max() ?? 0,Int64(file.st_mtimespec.tv_sec),measured.latestWrite)
+            let stamp=ids.count==1 ? blocked[ids[0]]:nil
+            let last=max((stamp ?? 0)/1000,group.map{$0.last}.max() ?? 0,Int64(file.st_mtimespec.tv_sec),measured.latestWrite)
             var reason=inventory.protectionError
             if measured.incomplete != 0 || badWorkspaces.contains(project) {reason="目录或会话信息不完整"}
             else if measured.protectedTree != 0 || metadata(project+"/.git") != nil {reason="包含代码仓库或受保护配置"}
-            else if ids.contains(where:{goals.contains($0)}) {reason="关联目标尚未结束"}
             else if usage.contains(project) || ids.contains(where:{active.contains($0)}) {reason="目录在用或会话有关联任务"}
+            else if ids.contains(where:{goals.contains($0)}) {
+                if stamp==nil || !group.allSatisfy({$0.archived}) {reason="关联目标尚未结束，需单独归档且无共享会话"}
+                else if Date().timeIntervalSince1970-Double(last)<30*86400 {reason="目标受阻，闲置不足 30 天"}
+            }
             inventory.rows.append(SessionItem(part:.scratch,ids:ids,title:(project as NSString).lastPathComponent,
                 path:work,cwd:project,bytes:measured.bytes,last:last,archived:group.allSatisfy{$0.archived},
-                children:0,inode:file.st_ino,modified:millis(file),lock:reason))
+                children:0,inode:file.st_ino,modified:millis(file),lock:reason,blockedGoalStamp:stamp))
         }
         if only==nil {
             inventory.history=physical(root.path+"/thread_history_1.sqlite")

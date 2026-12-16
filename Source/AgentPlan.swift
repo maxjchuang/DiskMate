@@ -35,6 +35,20 @@ enum AgentPlans {
             rows=Agent.caches(ids:ids.map{Set($0)},safeOnly:true)
         }
         guard let ids else {return rows.filter{$0.eligible}}
+        if ids.contains(where:{$0.hasPrefix("session-")}) {
+            guard ids.count==1,let id=ids.first else {throw Problem("工作目录须单独复核")}
+            let index=SessionIndex()
+            let scan=try index.scan()
+            guard scan.protectionError==nil,let item=scan.rows.first(where:{
+                $0.needsDecision && $0.archived && $0.ids.count==1 && $0.days>=30 && agentID("session",$0.id)==id
+            }) else {throw Problem("仅可处理单一已归档、目标受阻、闲置至少 30 天且通过检查的 work 目录")}
+            let stamp="\(item.ids[0]):\(item.inode):\(item.modified):\(item.last):\(item.blockedGoalStamp ?? 0)"
+            let detail:JSONObject=["path":item.short,"idleDays":item.days,"action":"将整个 work 移入废纸篓",
+                "impact":"目标仍受阻。续做可能需重建。保留对话、目标及 outputs，清空废纸篓前通常不释放空间。"]
+            return [AgentItem(id:id,bytes:item.bytes,detail:detail,fingerprint:digest(Data(stamp.utf8)),perform:{
+                try cleanSession(item,days:30,index:index,server:nil)
+            })]
+        }
         if ids.contains(where:{$0.hasPrefix("tree-")}) {
             rows += try Agent.trees(ids:Set(ids)).0
         }
@@ -61,6 +75,9 @@ enum AgentPlans {
         if let goal,ids==nil {
             let free=try Agent.disk().free
             if free>=goal {return ["beforeFreeBytes":free,"neededBytes":0,"items":[],"nominalBytes":0,"estimatedShortfallBytes":0,"notice":"已达到可用空间目标"]}
+        }
+        if ids?.contains(where:{$0.hasPrefix("session-")})==true && (target != nil || goal != nil) {
+            throw Problem("移入废纸篓不保证释放空间，请仅指定一个工作目录 ID")
         }
         let rows=try candidates(ids)
         if let reviewed {

@@ -31,6 +31,10 @@ struct SessionEffects:View {
                 Label(blocked,systemImage:"info.circle").foregroundStyle(amber).fontWeight(.medium)
             }
             if scratch {
+                if let warning=item.caution {
+                    Label(warning,systemImage:"exclamationmark.triangle").foregroundStyle(amber)
+                    Text("会话已归档，目标仍未完成。请确认不再需要这些中间文件，或仅选择部分文件。").font(.callout)
+                }
                 let count=graph.sharedIDs(item).count
                 let folder=graph.folder(item)
                 let files=folder.map{String($0.work.files)+" 个文件 · "} ?? ""
