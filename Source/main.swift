@@ -1,7 +1,7 @@
 import SwiftUI
 import UserNotifications
 
-final class Delegate:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate {
+final class Delegate:NSObject,NSApplicationDelegate,NSWindowDelegate,UNUserNotificationCenterDelegate {
     let model=Model()
     let monitor=SpaceMonitor()
     let updates=Updates()
@@ -18,6 +18,9 @@ final class Delegate:NSObject,NSApplicationDelegate,UNUserNotificationCenterDele
             NSApp.terminate(nil)
             return
         }
+        // Only the interactive instance joins the Dock and application switcher.
+        NSApp.setActivationPolicy(.regular)
+        installMenu()
         let center=UNUserNotificationCenter.current()
         center.delegate=self
         center.requestAuthorization(options:[.alert,.sound]) { _,_ in }
@@ -35,6 +38,7 @@ final class Delegate:NSObject,NSApplicationDelegate,UNUserNotificationCenterDele
         menu.addItem(withTitle:"退出 \(appTitle)",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
         item.menu=menu
         window=NSWindow(contentRect:NSRect(x:0,y:0,width:975,height:740),styleMask:[.titled,.closable,.resizable,.miniaturizable,.fullSizeContentView],backing:.buffered,defer:false)
+        window.delegate=self
         window.isReleasedWhenClosed=false
         window.title=appTitle
         window.titleVisibility = .hidden
@@ -55,6 +59,45 @@ final class Delegate:NSObject,NSApplicationDelegate,UNUserNotificationCenterDele
         timer?.tolerance=4
         show()
     }
+    private func installMenu() {
+        let bar=NSMenu()
+        func section(_ name:String) -> NSMenu {
+            let item=bar.addItem(withTitle:name,action:nil,keyEquivalent:"")
+            let menu=NSMenu(title:name)
+            item.submenu=menu
+            return menu
+        }
+        let appMenu=section(appTitle)
+        appMenu.addItem(withTitle:"关于 DiskMate",action:#selector(NSApplication.orderFrontStandardAboutPanel(_:)),keyEquivalent:"")
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle:"隐藏 DiskMate",action:#selector(NSApplication.hide(_:)),keyEquivalent:"h")
+        appMenu.addItem(withTitle:"退出 DiskMate",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
+        let edit=section("编辑")
+        for (label,key,selector) in [("剪切","x","cut:"),("复制","c","copy:"),("粘贴","v","paste:"),("全选","a","selectAll:")] {
+            edit.addItem(withTitle:label,action:NSSelectorFromString(selector),keyEquivalent:key)
+        }
+        let windows=section("窗口")
+        windows.addItem(withTitle:"显示主窗口",action:#selector(show),keyEquivalent:"o").target=self
+        windows.addItem(withTitle:"最小化",action:#selector(NSWindow.performMiniaturize(_:)),keyEquivalent:"m")
+        windows.addItem(withTitle:"关闭",action:#selector(NSWindow.performClose(_:)),keyEquivalent:"w")
+        NSApp.windowsMenu=windows
+        NSApp.mainMenu=bar
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender:NSApplication) -> Bool {false}
+    func windowWillClose(_ notification:Notification) {
+        if NSApp.isActive { NSApp.hide(nil) }
+    }
+    func applicationDidBecomeActive(_ notification:Notification) {
+        guard let window, NSApp.modalWindow==nil,window.attachedSheet==nil,
+              !window.isVisible || window.isMiniaturized else {return}
+        presentWindow()
+    }
+    private func presentWindow() {
+        guard let window else {return}
+        if window.isMiniaturized {window.deminiaturize(nil)}
+        window.makeKeyAndOrderFront(nil)
+        window.attachedSheet?.makeKey()
+    }
     func refresh() {
         let free=model.disk.map{String(format:"%.1f GB",Double($0.free)/1e9)} ?? "—"
         let warning=model.warningText
@@ -73,8 +116,9 @@ final class Delegate:NSObject,NSApplicationDelegate,UNUserNotificationCenterDele
     }
     func applicationShouldHandleReopen(_ sender:NSApplication,hasVisibleWindows flag:Bool) -> Bool { show(); return true }
     @objc func show() {
+        NSApp.unhide(nil)
         NSApp.activate(ignoringOtherApps:true)
-        window.makeKeyAndOrderFront(nil)
+        presentWindow()
     }
     @objc func trends() {
         show()
@@ -101,5 +145,4 @@ if CommandLine.arguments.dropFirst().first == "--agent" {
 let app=NSApplication.shared
 let delegate=Delegate()
 app.delegate=delegate
-app.setActivationPolicy(.accessory)
 app.run()
