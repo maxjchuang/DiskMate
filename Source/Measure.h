@@ -36,3 +36,8 @@ extern "C"
 #endif
 CheckoutSize checkoutSize(const char *path, char *name, int capacity);
 int64_t privateFileBytes(const char *path);
+
+typedef void (*ProcessSample)(void *, int32_t, uint64_t, const char *, int64_t, int64_t);
+int collectProcesses(void *context, ProcessSample callback);
+int64_t activeSwap(void);
+uint64_t monitorClock(void);

@@ -8,8 +8,10 @@ struct Dashboard:View {
     @ObservedObject var model:Model
     @StateObject private var browser=LargeBrowser()
     @ObservedObject var trees:Worktrees
+    let monitor:SpaceMonitor
+    @State private var openEvents=false
     @StateObject private var sessions=Sessions()
-    @State private var page=CommandLine.arguments.contains("--sessions") ? 3 : (CommandLine.arguments.contains("--worktrees") ? 2 : (CommandLine.arguments.contains("--explore") ? 1:0))
+    @State private var page=CommandLine.arguments.contains("--trends") ? 4 : CommandLine.arguments.contains("--sessions") ? 3 : (CommandLine.arguments.contains("--worktrees") ? 2 : (CommandLine.arguments.contains("--explore") ? 1:0))
     @State private var expanded=false
     @State private var confirm=false
     @State private var history=false
@@ -17,7 +19,9 @@ struct Dashboard:View {
         VStack(spacing:0) {
             header
             Divider()
-            if page==3 {
+            if page==4 {
+                TrendsView(monitor:monitor,openEvents:openEvents)
+            } else if page==3 {
                 SessionView(sessions:sessions,model:model)
             } else if page==2 {
                 WorktreeView(model:model,trees:trees)
@@ -73,6 +77,12 @@ struct Dashboard:View {
             browser.items.removeAll { row in paths.contains{covers($0,row.path) || covers(row.path,$0)} }
             browser.status="工作树已清理 · 重新扫描可刷新目录占用"
         }
+        .onReceive(NotificationCenter.default.publisher(for:.showTrends)) { notice in
+            guard !model.cleaning else {return}
+            openEvents=notice.object as? String=="alerts"
+            page=4
+        }
+        .onChange(of:page){_,value in if value != 4 {openEvents=false}}
         .sheet(isPresented:$confirm) { confirmation }
         .sheet(isPresented:$history) { timeline }
         .sheet(item:$model.report) { r in result(r) }
@@ -90,9 +100,10 @@ struct Dashboard:View {
                     Text("大文件与文件夹").tag(1)
                     Text("工作树").tag(2)
                     Text("Codex 会话").tag(3)
-                }.labelsHidden().pickerStyle(.segmented).frame(width:428).disabled(model.cleaning)
+                    Text("空间动态").tag(4)
+                }.labelsHidden().pickerStyle(.segmented).frame(minWidth:415,idealWidth:505,maxWidth:520).disabled(model.cleaning)
                 Spacer()
-                if page==3,let disk=model.disk {
+                if page>=3,let disk=model.disk {
                     Text(amount(disk.free)+" 可用").fontWeight(.medium).foregroundStyle(disk.free<25*GB ? amber:teal)
                 }
                 Button {history=true} label:{Label("体检记录",systemImage:"clock.arrow.circlepath")}
@@ -100,7 +111,7 @@ struct Dashboard:View {
                     Button {model.scan()} label:{Label("重新体检",systemImage:"arrow.clockwise")}.disabled(model.scanning || model.cleaning)
                 }
             }
-            if page != 3 {
+            if page < 3 {
             if let d=model.disk {
                 let ratio=Double(d.free)/Double(d.total)
                 HStack(alignment:.firstTextBaseline,spacing:9) {

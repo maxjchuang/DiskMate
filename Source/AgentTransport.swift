@@ -20,6 +20,8 @@ enum AgentTransport {
     }
     static let paging=["limit","offset"]
     static let tools=[
+        Tool("trends","按 1、24 或 168 小时查询可用空间、虚拟内存、应用写入、内存榜、目录增长与本地自动归因。缺失的采样不能当作零。",["hours"]),
+        Tool("lark","仅按元数据统计飞书网页缓存、聊天数据库、附件及其他资料。不提供删除或解锁。"),
         Tool("status","读取启动盘真实可用字节、总量、虚拟内存和版本。"),
         Tool("scan","并发扫描高频大户，返回清理影响、锁定原因和相对上次体检的增减。full 加入慢速目录，safe 仅核查可重建缓存。",["full","safe"]+paging),
         Tool("large","只读列出上一次完整扫描的大文件和目录。目录含子项，体积不可相加。",paging),
@@ -35,6 +37,7 @@ enum AgentTransport {
         case "id","plan": return ["type":"string","minLength":1,"maxLength":80]
         case "ids": return ["type":"array","minItems":1,"maxItems":64,"uniqueItems":true,"items":field("id")]
         case "target","minimumFree": return ["type":"integer","minimum":1,"maximum":9_000_000_000_000_000,"description":"字节，1 GB = 1000000000"]
+        case "hours": return ["type":"integer","enum":[1,24,168],"minimum":1,"maximum":168]
         case "limit": return ["type":"integer","minimum":1,"maximum":100]
         case "offset","days": return ["type":"integer","minimum":0,"maximum":10_000_000]
         default: return ["type":"boolean"]
@@ -67,6 +70,19 @@ enum AgentTransport {
         let id=args["id"] as? String
         func flag(_ key:String)->Bool {args[key] as? Bool == true}
         switch name {
+        case "trends":
+            let hours=args["hours"] as? Int ?? 1
+            guard [1,24,168].contains(hours) else {throw Problem("请指定 1、24 或 168 小时")}
+            return TrendStore.load().report(hours:hours,at:Date())
+        case "lark":
+            let sizes=LarkMeter.measure()
+            let rows=WatchRoot.lark.map{ root -> JSONObject in
+                var info:JSONObject=["name":root.name,"eligible":false,"category":root.group,"key":root.id]
+                info["bytes"]=sizes[root.id]
+                return info
+            }
+            return ["items":rows,"measuredAt":agentDate(Date()),"partial":sizes.count<rows.count,
+                    "notice":"仅统计可识别的目录和数据库大小，未知结构归入其他资料。所有项目只读。"]
         case "status": return try Agent.status()
         case "scan":
             guard !flag("full") || !flag("safe") else {throw Problem("full 和 safe 不能同时使用")}

@@ -3,6 +3,7 @@ import UserNotifications
 
 final class Delegate:NSObject,NSApplicationDelegate,UNUserNotificationCenterDelegate {
     let model=Model()
+    let monitor=SpaceMonitor()
     let updates=Updates()
     let trees=Worktrees()
     var window:NSWindow!
@@ -28,6 +29,7 @@ final class Delegate:NSObject,NSApplicationDelegate,UNUserNotificationCenterDele
         menu.addItem(withTitle:"打开 \(appTitle)",action:#selector(show),keyEquivalent:"o").target=self
         menu.addItem(withTitle:"重新体检",action:#selector(rescan),keyEquivalent:"r").target=self
         menu.addItem(.separator())
+        menu.addItem(withTitle:"空间动态",action:#selector(trends),keyEquivalent:"t").target=self
         updates.attach(to:menu)
         menu.addItem(.separator())
         menu.addItem(withTitle:"退出 \(appTitle)",action:#selector(NSApplication.terminate(_:)),keyEquivalent:"q")
@@ -37,14 +39,16 @@ final class Delegate:NSObject,NSApplicationDelegate,UNUserNotificationCenterDele
         window.title=appTitle
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent=true
-        window.contentView=NSHostingView(rootView:Dashboard(model:model,trees:trees))
+        window.contentView=NSHostingView(rootView:Dashboard(model:model,trees:trees,monitor:monitor))
         window.center()
         window.setFrameAutosaveName("YuLiangMain")
         model.statusChanged={ [weak self] in self?.refresh() }
+        monitor.sample()
         model.scan()
         timer=Timer.scheduledTimer(withTimeInterval:60,repeats:true){[weak self] _ in
             guard let self else {return}
             self.model.tick()
+            self.monitor.sample()
             self.updates.checkIfDue()
             self.trees.runIfDue(self.model)
         }
@@ -72,12 +76,19 @@ final class Delegate:NSObject,NSApplicationDelegate,UNUserNotificationCenterDele
         NSApp.activate(ignoringOtherApps:true)
         window.makeKeyAndOrderFront(nil)
     }
+    @objc func trends() {
+        show()
+        NotificationCenter.default.post(name:.showTrends,object:nil)
+    }
     @objc func rescan() { show(); model.scan() }
     func userNotificationCenter(_ center:UNUserNotificationCenter,willPresent notification:UNNotification,withCompletionHandler completionHandler:@escaping (UNNotificationPresentationOptions)->Void) {completionHandler([.banner,.list])}
     func userNotificationCenter(_ center:UNUserNotificationCenter,didReceive response:UNNotificationResponse,withCompletionHandler completionHandler:@escaping ()->Void) {
         DispatchQueue.main.async {
             if response.notification.request.identifier == "release" {
                 NSWorkspace.shared.open(Updates.page)
+            } else if response.notification.request.identifier.hasPrefix("trend-") {
+                self.show()
+                NotificationCenter.default.post(name:.showTrends,object:"alerts")
             } else { self.show() }
         }
         completionHandler()

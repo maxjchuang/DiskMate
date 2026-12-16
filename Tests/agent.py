@@ -51,9 +51,15 @@ with tempfile.TemporaryDirectory(prefix=".diskmate-test-",dir=Path.home()) as tm
         }
     }
     func unusedCatalog() -> [Target] {''')
+    fixtures=Path(__file__).with_name("Trends.swift").read_text()
+    with (source/"LargeItems.swift").open("a") as f:
+        f.write("\n"+fixtures)
+    change("main.swift","// Route headless","try runTrendFixtures()\n// Route headless")
+    change("main.swift","try runTrendFixtures()", 'if CommandLine.arguments.contains("--test-trends") {try runTrendFixtures();exit(0)}')
     change("build.sh","-O -whole-module-optimization","-Onone")
     subprocess.run(["zsh",source/"build.sh"],check=True)
     binary=base/"DiskMate.app/Contents/Resources/diskmate"
+    subprocess.run([binary,"--test-trends"], check=True)
     for name in ("good","project","busy","manual"):
         (home/name).mkdir()
         (home/name/"sample").write_bytes(os.urandom(81920))
@@ -64,7 +70,23 @@ with tempfile.TemporaryDirectory(prefix=".diskmate-test-",dir=Path.home()) as tm
         info=rpc("initialize",dict(protocolVersion="2025-06-18",capabilities={},clientInfo={"name":"test","version":"1"}),0)
         assert info["protocolVersion"]=="2025-06-18"
         rpc("notifications/initialized",{})
-        assert len(rpc("tools/list",{},1)["tools"])==9
+        assert len(rpc("tools/list",{},1)["tools"])==11
+        tool("trends", {"hours":2},True)
+        assert tool("trends",{"hours":168})["sampleCount"]==0
+        account="1"*32
+        files=["Application Support/LarkShell/iron/users/user/profile_main/Service Worker/CacheStorage/file",
+               "Caches/LarkShell/cache","Application Support/LarkShell/sdk_storage/"+account+"/messages.db",
+               "Application Support/LarkShell/sdk_storage/"+account+"/resources/images/pic",
+               "Application Support/LarkShell/unknown/user-record"]
+        for item in files:
+            file=home/"Library"/item
+            file.parent.mkdir(parents=True,exist_ok=True)
+            file.write_bytes(os.urandom(32768))
+        breakdown=tool("lark",{})
+        assert not breakdown["partial"] and len(breakdown["items"])==5,breakdown
+        assert all(not x["eligible"] and x["bytes"]==32768 for x in breakdown["items"]),breakdown
+        assert account not in json.dumps(breakdown)
+        print("OK Feishu classification, read-only and account privacy")
         scan=tool("scan",{})
         rows={x["name"]:x for x in scan["items"]}
         assert set(rows)=={"good","link","project","manual","busy"},rows

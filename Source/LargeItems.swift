@@ -55,6 +55,7 @@ private let sensitiveNames = [
     "mobile documents","icloud","onedrive","dropbox","google drive","cloudstorage","photoslibrary"
 ]
 private let restrictedAreas = [
+    "library/application support/larkshell","library/caches/larkshell",
     ".trash",".ssh",".gnupg",".aws",".kube",".password-store","library/keychains",
     "library/application support/yuliang","library/preferences","library/launchagents",
     "library/developer/coresimulator","library/pnpm/store",".pnpm-store",".npm/_npx",".npm/_cacache",

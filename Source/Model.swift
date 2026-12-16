@@ -61,7 +61,7 @@ final class Model:ObservableObject {
         let level=d.free<10*GB ? 2 : (d.free<25*GB ? 1 : 0)
         let drop=peak-d.free>=5*GB
         let message=warning(d,peak:peak)
-        if let message=message, (level>lastLevel || drop || now.timeIntervalSince(lastAlert)>21600),
+        if let message=message, !drop, (level>lastLevel || now.timeIntervalSince(lastAlert)>21600),
            (level>lastLevel || now.timeIntervalSince(lastAlert)>1800) {
             lastAlert=now
             warningText=message

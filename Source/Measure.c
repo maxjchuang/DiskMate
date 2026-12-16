@@ -240,3 +240,37 @@ int64_t privateFileBytes(const char *path) {
         || result.length!=sizeof(result)) return -1;
     return result.bytes;
 }
+
+// Only metadata from processes owned by the current user. Never collect argv.
+#include <libproc.h>
+#include <sys/sysctl.h>
+#include <sys/resource.h>
+#include <mach/mach_time.h>
+uint64_t monitorClock(void) { return mach_absolute_time(); }
+int64_t activeSwap(void) {
+    struct xsw_usage usage = {0};
+    size_t len=sizeof(usage);
+    return sysctlbyname("vm.swapusage",&usage,&len,NULL,0)==0 ? (int64_t)usage.xsu_used:-1;
+}
+int collectProcesses(void *context, ProcessSample callback) {
+    int n=proc_listpids(PROC_UID_ONLY,getuid(),NULL,0);
+    if (n<=0 || n>16000000) return -1;
+    int size=n+4096, skipped=0;
+    pid_t *pids=malloc(size);
+    if (!pids) return -1;
+    n=proc_listpids(PROC_UID_ONLY,getuid(),pids,size);
+    if (n<=0 || n>=size) { free(pids); return -1; }
+    for (int i=0;i<n/(int)sizeof(pid_t);i++) {
+        int pid=pids[i];
+        struct rusage_info_v2 r={0};
+        char path[PROC_PIDPATHINFO_MAXSIZE]={0};
+        if (pid<=0 || proc_pid_rusage(pid,RUSAGE_INFO_V2,(rusage_info_t *)&r)!=0 ||
+            r.ri_proc_start_abstime==0 || proc_pidpath(pid,path,sizeof(path))<=0) {
+            skipped++;
+            continue;
+        }
+        callback(context,pid,r.ri_proc_start_abstime,path,r.ri_phys_footprint,r.ri_diskio_byteswritten);
+    }
+    free(pids);
+    return skipped;
+}
