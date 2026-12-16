@@ -242,55 +242,90 @@ struct WorktreeView:View {
         }.padding(14).frame(maxHeight:.infinity)
     }
 
-    private func confirmation(auto:Bool) -> some View {
-        VStack(alignment:.leading,spacing:15) {
-            Text(auto ? "开启工作树自动清理？":"移除 \(trees.chosen.count) 个工作树？").font(.title2.bold())
-            if auto {
-                Text("开启后立即检查一次。此后 \(appTitle) 在后台运行时，每隔 24 小时自动发现本地可写磁盘上的工作树，包括新仓库与已挂载的外接磁盘。")
-            }
-            if !auto {
-                Text("目录占用 "+trees.selectedSize(trees.chosen)+"，独占空间 "+trees.selectedSize(trees.chosen,exclusive:true))
-            }
-            ScrollView {
-                VStack(alignment:.leading,spacing:12) {
-                    if auto {
-                        Text("仅处理当前账户拥有且经 Git 登记的链接工作树。已合入、无改动且空闲的工作树会直接移除。")
-                    } else {
-                        ForEach(trees.chosen) {row in
-                            Text(row.label+"   "+trees.sizeLabel(row.path)).fontWeight(.semibold)
-                            Text(row.path).textSelection(.enabled)
-                            Text(row.branchName+" · "+row.reviewLabel+" · "+row.mergeState).foregroundStyle(dim)
-                            Text(row.lossSummary).font(.callout)
-                            Text(row.removalEffect).font(.callout)
-                            if !row.ready {
-                                Text(row.reason ?? "合入情况不确定").foregroundStyle(amber)
-                                if !row.impact.examples.isEmpty {
-                                    Text(row.impact.examples.joined(separator:"、")).font(.caption).textSelection(.enabled)
-                                }
-                                Toggle("已了解上述风险，仍移除此工作树",isOn:Binding(get:{
-                                    approved.contains(row.path)
-                                },set:{value in
-                                    if value {approved.insert(row.path)} else {approved.remove(row.path)}
-                                })).toggleStyle(.checkbox).foregroundStyle(amber)
-                            }
-                            Divider()
-                        }
-                    }
-                }.frame(maxWidth:.infinity,alignment:.leading)
-            }.frame(maxHeight:315)
-            Text(auto ? "仅自动处理已核实合入且无改动的空闲工作树，随后尝试安全删除本地分支。操作不经过废纸篓。" : "Git 会直接移除整个目录，不经过废纸篓。未提交的改动、未跟踪及忽略的文件会丢失，保留分支也无法恢复这些内容。").foregroundStyle(amber)
-                .fixedSize(horizontal:false,vertical:true)
+    private func reviewRow(_ row:TreeRow) -> some View {
+        VStack(alignment:.leading,spacing:8) {
             HStack {
+                Text(row.label).fontWeight(.semibold).textSelection(.enabled)
                 Spacer()
-                Button("取消"){confirmAuto=false;confirmBatch=false}.keyboardShortcut(.cancelAction)
-                Button(auto ? "开启并执行":"确认移除",role:.destructive) {
-                    confirmAuto=false
-                    confirmBatch=false
-                    if auto {trees.setAutomatic(true,model:model)} else {detail=nil;trees.cleanSelected(model,approved:approved);approved=[]}
-                }.buttonStyle(.borderedProminent).tint(.red)
-                    .disabled(!auto && (trees.chosen.isEmpty || trees.chosen.contains{!$0.ready && !approved.contains($0.path)}))
+                Text(trees.sizeLabel(row.path)).monospacedDigit()
             }
-        }.padding(24).frame(width:525)
+            Text(row.path).font(.callout).textSelection(.enabled)
+            Text(row.branchName+" · "+row.reviewLabel+" · "+row.mergeState).foregroundStyle(dim)
+            Text(row.lossSummary).font(.callout)
+            Text(row.removalEffect).font(.callout)
+            if !row.ready {
+                Text(row.reason ?? "合入情况不确定").foregroundStyle(amber)
+                if !row.impact.examples.isEmpty {
+                    Text(row.impact.examples.joined(separator:"、")).font(.caption).textSelection(.enabled)
+                }
+                Toggle("已了解上述风险，仍移除此工作树",isOn:Binding(get:{
+                    approved.contains(row.path)
+                },set:{value in
+                    if value {approved.insert(row.path)} else {approved.remove(row.path)}
+                })).toggleStyle(.checkbox).foregroundStyle(approved.contains(row.path) ? teal:amber)
+                    .accessibilityLabel("确认风险 "+row.label)
+            }
+        }.frame(maxWidth:.infinity,alignment:.leading).padding(10)
+            .background(!row.ready && !approved.contains(row.path) ? amber.opacity(0.08):Color.clear,
+                        in:RoundedRectangle(cornerRadius:9))
+            .id(row.path)
+    }
+
+    private func confirmation(auto:Bool) -> some View {
+        let batch=trees.chosen
+        let risks=batch.filter{!$0.ready}
+        let pending=risks.filter{!approved.contains($0.path)}
+        let complete=pending.isEmpty
+        return ScrollViewReader { proxy in
+            VStack(alignment:.leading,spacing:13) {
+                Text(auto ? "开启工作树自动清理？":"移除 \(batch.count) 个工作树？").font(.title2.bold())
+                if auto {
+                    Text("开启后立即检查一次。此后 \(appTitle) 在后台运行时，每隔 24 小时自动发现本地可写磁盘上的工作树，包括新仓库与已挂载的外接磁盘。")
+                } else {
+                    Text("目录占用 "+trees.selectedSize(batch)+"，独占空间 "+trees.selectedSize(batch,exclusive:true))
+                    ScrollView {
+                        VStack(spacing:8) {
+                            ForEach(batch) {row in reviewRow(row)}
+                        }.padding(.trailing,10)
+                    }.scrollIndicators(.visible).frame(maxHeight:305)
+                    Divider()
+                    if !risks.isEmpty {
+                        HStack {
+                            Toggle("确认全部风险",isOn:Binding(get:{complete},set:{value in
+                                approved=value ? Set(risks.map(\.path)):[]
+                            })).toggleStyle(.checkbox)
+                            Spacer()
+                            Text("已确认风险 \(risks.count-pending.count)/\(risks.count)")
+                                .monospacedDigit().fontWeight(.medium).foregroundStyle(complete ? teal:amber)
+                        }
+                        ProgressView(value:Double(risks.count-pending.count),total:Double(risks.count))
+                            .tint(complete ? teal:amber)
+                    }
+                }
+                Text(auto ? "仅自动处理已核实合入且无改动的空闲工作树，随后尝试安全删除本地分支。操作不经过废纸篓。" : "Git 会直接移除整个目录，不经过废纸篓。未提交、未跟踪和被忽略的文件会丢失，保留分支也无法恢复这些内容。")
+                    .foregroundStyle(amber).fixedSize(horizontal:false,vertical:true)
+                HStack {
+                    if !auto && !complete {
+                        Text("还有 \(pending.count) 项需要确认").foregroundStyle(dim).font(.callout)
+                    }
+                    Spacer()
+                    Button("取消"){approved=[];confirmAuto=false;confirmBatch=false}.keyboardShortcut(.cancelAction)
+                    if !auto,let next=pending.first {
+                        Button("查看未确认项") {
+                            withAnimation {proxy.scrollTo(next.path,anchor:.top)}
+                        }.buttonStyle(.borderedProminent).tint(teal)
+                    } else {
+                        Button(auto ? "开启并执行":"确认移除",role:.destructive) {
+                            confirmAuto=false
+                            confirmBatch=false
+                            if auto {trees.setAutomatic(true,model:model)}
+                            else {detail=nil;trees.cleanSelected(model,approved:approved);approved=[]}
+                        }.buttonStyle(.borderedProminent).tint(.red)
+                            .disabled(!auto && (batch.isEmpty || !complete || trees.busy || model.cleaning))
+                    }
+                }
+            }.padding(22).frame(width:550)
+        }
     }
 }
 
