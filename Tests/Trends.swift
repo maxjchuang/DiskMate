@@ -103,6 +103,23 @@ func runTrendFixtures() throws {
     let (entries,errors)=scan.take()
     precondition(errors==0 && entries.count==3 && entries.allSatisfy{$0.latestWrite != nil && $0.bytes==65536})
     print("OK recursive scan dates, idle thresholds, pinned sessions, busy and partial data")
+    let picker=Sessions()
+    func scratch(_ name:String,_ reason:String?=nil)->SessionItem {
+        SessionItem(part:.scratch,ids:[name],title:name,path:home+"/"+name+"/work",cwd:home+"/"+name,
+                    bytes:8192,last:Int64(Date().timeIntervalSince1970)-35*86400,archived:false,children:0,
+                    inode:2,modified:1,lock:reason)
+    }
+    let available=scratch("available"),blocked=scratch("protected","有关联任务")
+    picker.inventory.rows=[available,blocked]
+    picker.toggle(available)
+    picker.toggle(blocked)
+    precondition(picker.chosen==[available] && picker.selected==[available.id])
+    picker.toggle(available)
+    precondition(picker.chosen.isEmpty)
+    picker.toggle(available)
+    picker.days=60
+    precondition(picker.selected.isEmpty)
+    print("OK direct session selection, exclusion and reset")
     let browser=LargeBrowser()
     func item(_ path:String,_ inode:ino_t) -> LargeItem {
         var item=LargeItem(path:path,bytes:GB,directory:true,incomplete:false,protectedContents:false,inode:inode,modified:t)

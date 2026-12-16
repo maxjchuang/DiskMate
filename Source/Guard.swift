@@ -160,7 +160,7 @@ func readTarget(_ t:Target) -> Reading {
         }
     } else { m=measureTree(t.path,mode) }
     if case .pnpm(let version)=t.action, m.bytes>0, (try? pnpmCommand(t,version)) == nil {
-        reason="本机缺少匹配的 pnpm，已锁定"
+        reason="本机缺少匹配的 pnpm，仅供查看"
     }
     if t.action == .installer, !installerSignature(t.path) { reason="无法核实安装包格式" }
     if m.incomplete != 0 { reason="未能完整读取" }
@@ -192,7 +192,7 @@ func pnpmCommand(_ t:Target,_ version:String) throws -> [String] {
     let root=home+"/.cache/node/corepack/v1/pnpm"
     let parent=(t.path as NSString).deletingLastPathComponent
     let supported=["v3":"9.","v10":"10.","v11":"12."]
-    guard let major=supported[version] else { throw Problem("未适配这一代存储，已锁定") }
+    guard let major=supported[version] else { throw Problem("未适配这一代存储，仅供查看") }
     let candidates=children(root).filter{$0.hasPrefix(major) && matches($0,#"^[0-9]+\.[0-9]+\.[0-9]+$"#)}.sorted{$0.compare($1,options:.numeric) == .orderedDescending}
     for candidate in candidates {
         let file=root+"/"+candidate+"/bin/pnpm."+(major=="12." ? "mjs":"cjs")

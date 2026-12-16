@@ -38,7 +38,7 @@ struct SessionFileView:View {
         VStack(spacing:0) {
             VStack(alignment:.leading,spacing:10) {
                 HStack {
-                    Text(stage==0 ? "按文件选择" : (stage==1 ? "复核所选文件" : "确认移入废纸篓")).font(.title2.bold())
+                    Text(stage==0 ? "按文件选择" : "复核所选文件").font(.title2.bold())
                     Spacer()
                     Button("在访达中显示"){NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:item.path)])}
                     Button {dismiss()} label:{Image(systemName:"xmark.circle.fill").font(.title2).foregroundStyle(dim)}
@@ -68,7 +68,7 @@ struct SessionFileView:View {
                     Spacer()
                     Text("\(rows.count) 个文件 · "+amount(rows.reduce(0){$0+$1.bytes})).monospacedDigit()
                 }.font(.callout)
-                if let reason=blocked {Label(reason,systemImage:"lock.fill").foregroundStyle(amber)}
+                if let reason=blocked {Label(reason,systemImage:"info.circle").foregroundStyle(amber)}
                 else if stage>0 {
                     Text("所选文件可能被多个会话引用。仅移动下列文件，可在废纸篓放回。清空前仍占用空间。")
                         .foregroundStyle(amber).font(.callout)
@@ -117,9 +117,9 @@ struct SessionFileView:View {
                 }
                 Spacer()
                 if stage>0 {Button("返回选择"){stage=0}.disabled(model.cleaning)}
-                Button(stage==0 ? "复核所选文件…" : (stage==1 ? "临时解锁所选文件" : "确认移入废纸篓")) {
-                    if stage<2 {stage+=1} else {process()}
-                }.buttonStyle(.borderedProminent).controlSize(.large).tint(stage==2 ? .red:teal)
+                Button(stage==0 ? "复核所选文件…" : "确认移入废纸篓") {
+                    if stage==0 {stage=1} else {process()}
+                }.buttonStyle(.borderedProminent).controlSize(.large).tint(stage==1 ? .red:teal)
                     .disabled(loading || model.cleaning || chosen.isEmpty || blocked != nil)
             }.padding(16)
         }
@@ -133,7 +133,7 @@ struct SessionFileView:View {
     }
     private func selection(_ file:WorkFile) -> Binding<Bool> {
         Binding(get:{selected.contains(file.id)},set:{value in
-            guard !model.cleaning,stage != 2,file.lock==nil,blocked==nil else {return}
+            guard !model.cleaning,stage==0,file.lock==nil,blocked==nil else {return}
             if value {selected.insert(file.id)} else {selected.remove(file.id)}
             if selected.isEmpty {stage=0}
         })
@@ -141,10 +141,10 @@ struct SessionFileView:View {
     private func fileRow(_ file:WorkFile) -> some View {
         HStack(spacing:12) {
             if let reason=file.lock ?? blocked {
-                Image(systemName:"lock.fill").frame(width:18).foregroundStyle(dim).help(reason)
+                Image(systemName:"info.circle").frame(width:18).foregroundStyle(dim).help(reason)
             } else {
                 Toggle("",isOn:selection(file)).toggleStyle(.checkbox).labelsHidden().accessibilityLabel("选择 "+file.name)
-                    .help(file.relative).disabled(model.cleaning || stage==2)
+                    .help(file.relative).disabled(model.cleaning || stage==1)
             }
             VStack(alignment:.leading,spacing:4) {
                 Text(file.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
@@ -181,7 +181,7 @@ struct SessionFileView:View {
     }
     private func process() {
         let batch=chosen,rule=policy
-        guard stage==2,!model.cleaning,blocked==nil,!batch.isEmpty else {return}
+        guard stage==1,!model.cleaning,blocked==nil,!batch.isEmpty else {return}
         model.cleaning=true
         progress="复核关联会话和文件占用…"
         DispatchQueue.global(qos:.userInitiated).async {

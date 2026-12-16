@@ -24,7 +24,6 @@ struct SessionView:View {
     @State private var focusedID:String?
     @State private var fileTarget:SessionItem?
     @State private var fileReport:Report?
-    @State private var challenge:SessionItem?
     @State private var review=false
     @State private var breakdown=false
 
@@ -76,7 +75,7 @@ struct SessionView:View {
                     }.frame(width:137).disabled(sharedOnly)
                     if scratch && sharedCount>0 {
                         Toggle("多会话共用（\(sharedCount)）",isOn:Binding(get:{sharedOnly},set:sharedFilter))
-                            .help("查看全部闲置时长的共享任务目录。切换筛选会重新上锁。")
+                            .help("查看全部闲置时长的共享任务目录。切换后会清空选择。")
                     }
                     if !scratch {
                         Picker("归档状态",selection:$scope) {
@@ -85,12 +84,12 @@ struct SessionView:View {
                             Text("已归档").tag(2)
                         }.labelsHidden().pickerStyle(.segmented).frame(width:192)
                     }
-                    Toggle("仅可解锁",isOn:$onlyFree)
+                    Toggle("仅可选择",isOn:$onlyFree)
                     Spacer()
                     TextField("搜索标题、关联会话、路径或 ID",text:$search).textFieldStyle(.roundedBorder).frame(maxWidth:230)
                 }
                 HStack {
-                    Text(scratch ? "点右侧「按文件选择」可单独处理文件。左侧锁头用于整个 work 目录。" : "会话记录将通过 Codex 永久删除。含子会话的记录已锁定。")
+                    Text(scratch ? "勾选将处理整个 work 目录。只清部分文件，请点右侧「按文件选择」。" : "会话记录将通过 Codex 永久删除。含子会话的记录仅供查看。")
                         .foregroundStyle(scratch ? dim:amber)
                     Spacer()
                     Text("\(rows.count) 项 · "+amount(rows.reduce(0){$0+$1.bytes})).foregroundStyle(dim)
@@ -118,7 +117,7 @@ struct SessionView:View {
                             }
                         }.background(paper).id(sessions.part.rawValue+String(sessions.days)+search)
                         Divider()
-                        SessionInspector(root:focus,sessions:sessions,onFiles:{fileTarget=$0},onUnlock:{challenge=$0})
+                        SessionInspector(root:focus,sessions:sessions,onFiles:{fileTarget=$0})
                             .id(focus.id).frame(width:min(525,max(357,box.size.width*0.42)))
                             .disabled(sessions.busy || model.cleaning)
                     }
@@ -129,10 +128,10 @@ struct SessionView:View {
                 if sessions.busy {ProgressView().controlSize(.small)}
                 if !sessions.busy && sessions.inventory.protectionError==nil && !rows.isEmpty {
                     let available=rows.filter{sessions.reason($0)==nil}
-                    Text("可解锁 \(available.count) 项 · "+amount(available.reduce(0){$0+$1.bytes})).foregroundStyle(dim)
+                    Text("可选择 \(available.count) 项 · "+amount(available.reduce(0){$0+$1.bytes})).foregroundStyle(dim)
                 } else {Text(sessions.status).foregroundStyle(dim).lineLimit(1)}
                 Spacer()
-                if !sessions.unlocked.isEmpty { Button("全部上锁"){sessions.reset()} }
+                if !sessions.selected.isEmpty { Button("清空选择"){sessions.reset()} }
                 Text("已选 \(sessions.chosen.count) 项 · "+amount(sessions.bytes)).monospacedDigit()
                 Button(scratch ? "复核整目录清理…":"复核永久删除…"){review=true}
                     .buttonStyle(.borderedProminent).tint(scratch ? teal:Color.red).controlSize(.large)
@@ -163,27 +162,23 @@ struct SessionView:View {
         }) {item in
             SessionFileView(item:item,sessions:sessions,model:model,result:$fileReport)
         }
-        .sheet(item:$challenge) {item in unlockSheet(item)}
         .sheet(isPresented:$review) {reviewSheet}
         .sheet(isPresented:$breakdown) {storageSheet}
     }
 
     private func line(_ item:SessionItem) -> some View {
         let reason=sessions.reason(item)
-        let unlocked=sessions.unlocked.contains(item.id)
-        let checked=sessions.selected.contains(item.id)
         let graph=sessions.inventory.graph
         return HStack(spacing:10) {
-            Button {
-                focusedID=item.id
-                guard reason==nil else {return}
-                if !unlocked {challenge=item}
-                else if !sessions.selected.insert(item.id).inserted {sessions.selected.remove(item.id)}
-            } label:{
-                Image(systemName:reason != nil ? "lock.shield.fill":(!unlocked ? "lock.fill":(checked ? "checkmark.square.fill":"square")))
-                    .foregroundStyle(reason != nil ? dim:(!unlocked ? amber:teal)).font(.system(size:16))
-                    .frame(width:21,height:32).contentShape(Rectangle())
-            }.buttonStyle(.plain).help(reason ?? (unlocked ? "勾选或取消":"临时解锁"))
+            if reason==nil {
+                Toggle("",isOn:Binding(get:{sessions.selected.contains(item.id)},set:{value in
+                    focusedID=item.id
+                    if value != sessions.selected.contains(item.id) {sessions.toggle(item)}
+                })).toggleStyle(.checkbox).labelsHidden().frame(width:21)
+                    .accessibilityLabel((scratch ? "选择整个工作目录 ":"选择会话 ")+graph.title(for:item))
+            } else {
+                Color.clear.frame(width:21,height:18)
+            }
             Button {focusedID=item.id} label:{
                 VStack(alignment:.leading,spacing:6) {
                     HStack(alignment:.top) {
@@ -208,21 +203,6 @@ struct SessionView:View {
         }.disabled(sessions.busy || model.cleaning)
     }
 
-    private func unlockSheet(_ item:SessionItem) -> some View {
-        VStack(alignment:.leading,spacing:15) {
-            Label("临时解锁"+item.part.rawValue+"？",systemImage:"lock.open").font(.title2.bold()).foregroundStyle(amber)
-            ScrollView {
-                SessionReviewItem(item:item,graph:sessions.inventory.graph)
-            }.frame(maxHeight:300)
-            Text("解锁后还需手动勾选和复核。").foregroundStyle(dim)
-            HStack {
-                Spacer()
-                Button("取消"){challenge=nil}.keyboardShortcut(.cancelAction)
-                Button("临时解锁"){sessions.unlocked.insert(item.id);challenge=nil}.buttonStyle(.borderedProminent).tint(amber)
-            }
-        }.frame(width:470).padding(24)
-    }
-
     private var reviewSheet:some View {
         VStack(alignment:.leading,spacing:15) {
             Text(scratch ? "复核工作文件":"永久删除所选会话？").font(.title2.bold())
@@ -243,7 +223,7 @@ struct SessionView:View {
                 Button(scratch ? "移入废纸篓":"确认永久删除",role:.destructive){
                     review=false
                     sessions.clean(model)
-                }.buttonStyle(.borderedProminent).tint(.red).disabled(model.cleaning || sessions.busy)
+                }.buttonStyle(.borderedProminent).tint(.red).disabled(model.cleaning || sessions.busy || sessions.chosen.isEmpty)
             }
         }.frame(width:530).padding(24)
     }

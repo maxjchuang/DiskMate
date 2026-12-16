@@ -128,12 +128,12 @@ struct TrendsView:View {
     }
     private func lark(_ rows:[Growth]) -> some View {
         VStack(alignment:.leading,spacing:11) {
-            Label("飞书占用分析",systemImage:"lock.shield").font(.headline).foregroundStyle(teal)
+            Label("飞书占用分析",systemImage:"info.circle").font(.headline).foregroundStyle(teal)
             Text("上方可选项已计入普通与脚本缓存。网页资源可能含离线数据，聊天记录和附件始终保留。").font(.callout).foregroundStyle(dim)
             ForEach(WatchRoot.lark,id:\.id) { root in
                 Divider()
                 HStack {
-                    Image(systemName:root.id=="cache" ? "globe":"lock.fill").frame(width:21).foregroundStyle(dim)
+                    Image(systemName:root.id=="cache" ? "globe":"info.circle").frame(width:21).foregroundStyle(dim)
                     if let row=rows.first(where:{$0.root.id==root.id}) {directory(row)}
                     else {Text(root.name); Spacer(); Text("等待采样").foregroundStyle(dim)}
                 }

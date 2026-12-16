@@ -28,7 +28,7 @@ struct SessionEffects:View {
     var body:some View {
         VStack(alignment:.leading,spacing:9) {
             if let blocked {
-                Label(blocked,systemImage:"lock.fill").foregroundStyle(amber).fontWeight(.medium)
+                Label(blocked,systemImage:"info.circle").foregroundStyle(amber).fontWeight(.medium)
             }
             if scratch {
                 let count=graph.sharedIDs(item).count
@@ -74,7 +74,6 @@ struct SessionInspector:View {
     let root:SessionItem
     @ObservedObject var sessions:Sessions
     let onFiles:(SessionItem)->Void
-    let onUnlock: (SessionItem)->Void
     @State private var trail=[String]()
     @State private var copied:String?
     @State private var relatedQuery=""
@@ -187,15 +186,11 @@ struct SessionInspector:View {
             if trail.isEmpty && sessions.reason(root)==nil {
                 Divider()
                 HStack {
-                    if sessions.unlocked.contains(root.id) {
-                        Button("重新上锁"){sessions.unlocked.remove(root.id);sessions.selected.remove(root.id)}
-                        Spacer()
-                        Button(sessions.selected.contains(root.id) ? "取消勾选":"勾选此项") {
-                            if !sessions.selected.insert(root.id).inserted {sessions.selected.remove(root.id)}
-                        }.buttonStyle(.borderedProminent).tint(teal)
-                    } else {
-                        Button(root.part == .scratch ? "解锁整个 work 目录":"临时解锁此项"){onUnlock(root)}.buttonStyle(.borderedProminent).tint(amber)
-                    }
+                    let checked=sessions.selected.contains(root.id)
+                    Button(checked ? "取消选择":(root.part == .scratch ? "选择整个 work 目录":"选择此会话")) {
+                        sessions.toggle(root)
+                    }.buttonStyle(.borderedProminent).tint(checked ? dim:teal)
+                    Spacer()
                 }.padding(13).disabled(sessions.busy)
             }
         }.background(paper)

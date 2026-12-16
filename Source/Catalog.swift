@@ -143,7 +143,7 @@ func catalog() -> [Target] {
     add("Ollama 模型","本地模型权重",".ollama/models",.view,"brain")
     add("Hugging Face 模型","模型与数据集",".cache/huggingface",.view,"brain")
     add("飞书本地资料","包含消息与附件","Library/Application Support/LarkShell",.view,"bubble.left.and.bubble.right",slow:true)
-    add("Codex 工作区","包含会话、工作树和历史",".codex",.view,"lock",slow:true)
+    add("Codex 工作区","包含会话、工作树和历史",".codex",.view,"folder",slow:true)
     add("源码项目","整个项目目录受保护","Projects",.view,"folder",slow:true)
     add("个人文稿","含 Codex 任务工作区","Documents",.view,"doc",slow:true)
     add("应用程序","已安装的应用本体","/Applications",.view,"square.grid.2x2",slow:true)

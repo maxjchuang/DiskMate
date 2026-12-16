@@ -126,7 +126,7 @@ struct Dashboard:View {
                 if page==0 && area==nil {
                     Button {
                         model.scan()
-                        if sessions.selected.isEmpty && sessions.unlocked.isEmpty {sessions.scan()}
+                        if sessions.selected.isEmpty {sessions.scan()}
                         if trees.idleSelected.isEmpty && !trees.knownRegistries.isEmpty {trees.scanIdle(model,quick:true)}
                     } label:{Label("重新体检",systemImage:"arrow.clockwise")}.disabled(model.scanning || model.cleaning)
                 }
@@ -181,7 +181,7 @@ struct Dashboard:View {
         let on=model.selected.contains(t.id)
         return HStack(spacing:10) {
             if t.action == .view || r?.lock != nil {
-                Image(systemName:"lock.fill").foregroundStyle(dim).frame(width:18).help(r?.lock ?? "仅查看")
+                Image(systemName:"info.circle").foregroundStyle(dim).frame(width:18).help(r?.lock ?? "仅查看")
             } else {
                 Button { model.toggle(t) } label:{
                     Image(systemName:on ? "checkmark.square.fill":"square").font(.system(size:17))
@@ -232,7 +232,7 @@ struct Dashboard:View {
             Text(t.name).font(.title2.bold()).textSelection(.enabled).lineLimit(4)
             if let r=model.readings[t.id] {
                 Text((r.partial ? "已读部分  ":"")+amount(r.size)).font(.title.bold().monospacedDigit())
-                if let note=r.lock { Label(note,systemImage:"lock.fill").foregroundStyle(amber) }
+                if let note=r.lock { Label(note,systemImage:"info.circle").foregroundStyle(amber) }
                 if let old=model.last[t.id], !r.partial { Text("较上次  "+amount(r.size-old,signed:true)).foregroundStyle(dim) }
             }
             Divider()

@@ -118,7 +118,7 @@ enum LarkCache {
             let items:[Leaf]
             do {items=try leaves(kind)}
             catch {
-                info["lock"]="发现未知结构、链接或读取不完整，已锁定此类缓存"
+                info["lock"]="发现未知结构、链接或读取不完整，此类缓存仅供查看"
                 info["partial"]=true
                 return AgentItem(id:kind.rawValue,bytes:0,detail:info,fingerprint:nil,perform:nil)
             }

@@ -131,12 +131,16 @@ final class Sessions:ObservableObject {
     @Published var part:SessionPart = .scratch {didSet {reset()}}
     @Published var days=30 {didSet {reset()}}
     @Published var selected=Set<String>()
-    @Published var unlocked=Set<String>()
     @Published var removed=[String]()
     let index=SessionIndex()
-    func reset() {selected=[];unlocked=[]}
+    func reset() {selected=[]}
     var idle:[SessionItem] {inventory.rows.filter{$0.part==part && $0.days>=days}}
-    var chosen:[SessionItem] {idle.filter{selected.contains($0.id) && unlocked.contains($0.id) && reason($0)==nil}}
+    var chosen:[SessionItem] {idle.filter{selected.contains($0.id) && reason($0)==nil}}
+    func toggle(_ row:SessionItem) {
+        guard !busy,part==row.part,row.days>=days,reason(row)==nil,
+              inventory.rows.contains(row) else {return}
+        if !selected.insert(row.id).inserted {selected.remove(row.id)}
+    }
     var bytes:Int64 {chosen.reduce(0){$0+$1.bytes}}
     func reason(_ row:SessionItem) -> String? {
         if let lock=row.lock {return lock}

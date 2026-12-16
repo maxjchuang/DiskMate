@@ -23,7 +23,7 @@ struct LarkCacheView:View {
                     if value {selected.insert(item.id)} else {selected.remove(item.id)}
                 })).toggleStyle(.checkbox).labelsHidden().disabled(busy)
                     .accessibilityLabel(item.detail["name"] as? String ?? "选择缓存")
-            } else {Image(systemName:"lock.fill").foregroundStyle(dim).frame(width:15)}
+            } else {Image(systemName:"info.circle").foregroundStyle(dim).frame(width:15)}
             VStack(alignment:.leading,spacing:3) {
                 HStack(spacing:8) {
                     Text(item.detail["name"] as? String ?? "").fontWeight(.medium)
@@ -49,7 +49,7 @@ struct LarkCacheView:View {
                 Button("复核清理…"){confirm=true}
                     .buttonStyle(.borderedProminent).tint(teal).disabled(busy || chosen.isEmpty)
             }
-            Text("仅处理所有本机飞书账号中通过检查的缓存，不包含下方锁定的网页离线存储。")
+            Text("仅处理所有本机飞书账号中通过检查的缓存，不包含网页离线存储。")
                 .foregroundStyle(dim).font(.callout)
             ForEach(options,id:\.id) { item in
                 Divider()
@@ -59,7 +59,7 @@ struct LarkCacheView:View {
             else {
                 let reasons=Set(options.compactMap{$0.detail["lock"] as? String})
                 ForEach(reasons.sorted(),id:\.self) { reason in
-                    Label(reason,systemImage:"lock.shield").font(.callout).foregroundStyle(amber)
+                    Label(reason,systemImage:"info.circle").font(.callout).foregroundStyle(amber)
                 }
             }
             if !chosen.isEmpty {Text("已选 "+amount(nominal)+" · 直接清除，不经过废纸篓").font(.callout).foregroundStyle(teal)}
