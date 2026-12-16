@@ -83,7 +83,58 @@
 
 「工作树」使用本机 Codebase CLI 或 gh 向对应服务查询仓库、分支、提交和合入信息。仓库登记路径缓存、自动清理设置以及最近 20 次工作树清理记录保存在本机偏好设置中。
 
-应用每天向 GitHub 查询一次本仓库的最新正式版，也可通过菜单栏手动检查。查询使用公开的 Releases API，包含应用版本号。API 不可用时，应用读取 GitHub 正式发布页的跳转地址来核对版本。体检记录、文件清单及清理结果仅在本地处理。发现新版本后可打开发布页下载。
+应用每天向 GitHub 查询一次本仓库的最新正式版，也可通过菜单栏手动检查。查询使用公开的 Releases API，包含应用版本号。API 不可用时，应用读取 GitHub 正式发布页的跳转地址来核对版本。图形界面在本机处理体检记录、文件清单及清理结果。启用 Agent 后，调用方可获得所请求的结果。发现新版本后可打开发布页下载。
+
+## 在 Codex 中使用
+
+v1.12.0 起，应用内置 CLI、stdio MCP 服务和 Codex Skill。三者调用与窗口相同的扫描、占用检查和清理逻辑。CLI 不启动窗口、定时清理或更新检查。没有常驻网络端口，也不需要配置大模型密钥。
+
+先把应用放入「应用程序」。如果已安装 Codex CLI，在终端运行一次下面的脚本即可接入。
+
+~~~sh
+zsh /Applications/DiskMate.app/Contents/Resources/install-agent.sh
+codex mcp get diskmate
+~/.local/bin/diskmate status
+~~~
+
+脚本将命令链接到 `~/.local/bin/diskmate`，将 Skill 链接到 Codex 的用户技能目录，并用 `codex mcp add` 注册本机服务。默认技能目录为 `~/.codex/skills`。应用原位升级后链接继续生效。若当前会话尚未加载工具，打开新的 Codex 会话或先用 CLI。仅需 CLI 时可直接执行 `/Applications/DiskMate.app/Contents/Resources/diskmate`。其他 MCP 客户端可用同一路径作为命令，唯一参数为 `mcp`。
+
+可以直接对 Codex 说「用 $diskmate 分析可用空间为什么下降，列出三个最值得清理的项目，先不要清理」。也可以明确授权「只清理可重建的下载缓存，让可用空间达到 50 GB。不要动任何工作树，达不到就告诉我还差多少」。
+
+### 命令与 MCP 工具
+
+CLI 默认返回 JSON，也接受 `--json`。MCP 工具名为 `diskmate_` 加命令名。列表默认每页 20 项，可用 `--limit` 和 `--offset` 读取下一页。MCP 参数省略双横线，开关传布尔值。
+
+| 命令 | 用法 |
+|---|---|
+| `status` | 读取启动磁盘真实可用空间、总量、虚拟内存和版本 |
+| `scan` | 并发检查高频目录。加 `--safe` 仅查可重建缓存，或加 `--full` 纳入较慢的目录。增减量对比上一次 GUI 体检 |
+| `large` | 按体积列出 GUI 上次完整扫描的快照，含快照时间。父子目录体积有重叠 |
+| `analyze --id ID` | 重新检查 scan 中的单项，返回影响、体积和锁定原因 |
+| `worktrees` | 从已知 Git 登记目录实时核对工作树和依赖。加 `--discover` 遍历本地可写卷并刷新登记缓存，可能耗时较长。加 `--measure` 重测整树和独占空间。用 `--id ID` 查看本地改动，可加 `--verify` 查询合并证据 |
+| `sessions --days 30` | 按闲置天数分析会话和工作目录。默认不列标题。加 `--titles` 显示标题，用 `--id ID` 查看关联关系，工作目录 ID 加 `--files` 展开文件 |
+| `plan` | 指定目标或项目 ID，返回清单、影响、预计缺口和一次性计划 ID。此步骤不清理 |
+| `execute --plan PLAN_ID --confirm` | 执行已授权的计划，返回逐项结果、标称体积、实际可用空间净变化和未执行项数 |
+| `history` | 查询最近 60 次 GUI 体检的空间读数及最近 20 次 Agent 执行记录 |
+
+~~~sh
+diskmate scan --safe
+diskmate plan --target 5GB
+diskmate plan --minimum-free 50GB
+diskmate plan --ids ID1,ID2 --target 2GB
+~~~
+
+`target` 指期望额外腾出的空间，`minimumFree` 指期望达到的可用空间。MCP 传整数字节，1 GB 为 10 亿字节。MCP 的 `ids` 用字符串数组，CLI 用逗号分隔。默认按体积从大到小选取可重建缓存，指定 ID 后只在给定顺序内选择。计划不会拆分单个目录，可能超出目标。一个目标未达到时不会追加未列入计划的项目。
+
+### 执行边界
+
+- 仅允许应用清单中的可重建缓存。闲置工作树依赖必须显式指定 tree ID，并满足应用的闲置门槛、Git 状态及文件保护检查。工作树的 `bytes` 只计可处理的依赖，不等同于 `treeBytes`。不提供任意路径删除、解锁、删除工作树或会话的接口。
+- 计划有效期 10 分钟，执行前重查项目身份、占用和保护条件，执行开始即作废，失败停止。实际可用空间可能同时受到其他进程影响。清理不经过废纸篓，依赖可能需要联网重装。
+- `confirm=true` 是调用方声明已取得授权，不另弹系统确认框。只将此服务接入可信客户端。Skill 会根据授权范围判断是否执行，默认不授予无人值守清理权限。
+- MCP 返回的路径、Git 信息和按需查询的会话标题会进入调用方上下文。服务不读取对话正文。指定 `--verify` 时可能通过本机代码托管 CLI 查询相关 MR 或 PR。计划和执行记录存于本机 `~/Library/Application Support/YuLiang/Agent`。
+- 卸载集成可用 `codex mcp remove diskmate`，再移除上文所述的两个符号链接。保留应用即可继续使用图形界面。
+
+开发验证可在仓库根目录运行 `python3 Tests/agent.py`。测试会单独编译一个仅有模拟目录的应用，验证 MCP 交互、占用保护、计划过期和单次执行。
 
 ## 从源码构建
 

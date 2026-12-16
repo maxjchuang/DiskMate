@@ -184,7 +184,7 @@ final class Model:ObservableObject {
             for target in plan {
                 DispatchQueue.main.async { self.status="正在复核 · "+target.name }
                 guard let r=scanned[target.id] else { continue }
-                do { notes.append(target.name+" · "+(try execute(target,expected:r))) }
+                do { notes.append(target.name+" · "+(try AgentPlans.withLock {try execute(target,expected:r)})) }
                 catch { notes.append(target.name+" · "+error.localizedDescription) }
             }
             let result=Report(before:before.free,after:Disk.read()?.free,nominal:sum,notes:notes)

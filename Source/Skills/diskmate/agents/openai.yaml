@@ -1,0 +1,4 @@
+interface:
+  display_name: "DiskMate"
+  short_description: "分析这台 Mac 的磁盘占用，按空间目标评估并清理可重建缓存"
+  default_prompt: "用 $diskmate 检查这台 Mac 的磁盘空间，列出最值得清理的项目及影响。"

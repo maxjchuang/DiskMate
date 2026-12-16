@@ -83,6 +83,10 @@ final class Delegate:NSObject,NSApplicationDelegate,UNUserNotificationCenterDele
         completionHandler()
     }
 }
+// Route headless requests before AppKit, menu setup, scans or timers.
+if CommandLine.arguments.dropFirst().first == "--agent" {
+    exit(AgentTransport.start(Array(CommandLine.arguments.dropFirst(2))))
+}
 let app=NSApplication.shared
 let delegate=Delegate()
 app.delegate=delegate

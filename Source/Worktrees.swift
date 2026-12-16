@@ -243,7 +243,7 @@ final class Worktrees: ObservableObject {
                 let prefix=row.short+" · "+size+" · "+(row.proof?.label ?? "Git")+" · "
                 do {
                     guard before != nil else {throw Problem("磁盘读数不可用")}
-                    let message=try inspector.remove(row)
+                    let message=try AgentPlans.withLock {try inspector.remove(row)}
                     notes.append(prefix+message)
                     removed.append(row.path)
                 } catch {
@@ -409,7 +409,7 @@ extension Worktrees {
                 DispatchQueue.main.async {self.idleStatus="正在清理依赖 \(index+1) / \(batch.count) · "+row.label}
                 do {
                     guard before != nil else {throw Problem("磁盘读数不可用")}
-                    let paths=try policy.remove(row)
+                    let paths=try AgentPlans.withLock {try policy.remove(row)}
                     removed.append(contentsOf:paths)
                     completed.insert(row.path)
                     bytes+=row.bytes

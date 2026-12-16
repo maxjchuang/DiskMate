@@ -471,7 +471,7 @@ final class LargeBrowser:ObservableObject {
             var notes=[String]()
             var completed=Set<String>()
             for item in batch {
-                do { notes.append(item.name+" · "+(try processLarge(item))); completed.insert(item.path) }
+                do { notes.append(item.name+" · "+(try AgentPlans.withLock {try processLarge(item)})); completed.insert(item.path) }
                 catch {notes.append(item.name+" · "+error.localizedDescription)}
             }
             let done=completed

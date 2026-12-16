@@ -38,7 +38,7 @@ final class GitDiscovery {
         return roots.sorted()
     }
 
-    func run(inspector:TreeInspector, cached:[String], onTree:@escaping (String)->Void) throws {
+    func run(inspector:TreeInspector, cached:[String], cachedOnly:Bool=false, onTree:@escaping (String)->Void) throws {
         let mounts=Self.localVolumes()
         guard !mounts.isEmpty else {throw Problem("无法读取本机磁盘列表")}
         volumes=mounts.count
@@ -61,6 +61,7 @@ final class GitDiscovery {
             } catch {skipped+=1}
         }
         for entry in cached {check(entry)}
+        if cachedOnly {return}
         catalogHit=check
         defer {catalogHit=nil}
         for volume in mounts where !cancelled {
