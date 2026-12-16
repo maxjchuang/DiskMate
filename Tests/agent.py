@@ -59,6 +59,7 @@ with tempfile.TemporaryDirectory(prefix=".diskmate-test-",dir=Path.home()) as tm
     policy.write_text(swift[:a]+'''        if metadata(home+"/running") != nil {return running}
         if metadata(home+"/restart") != nil && children(root).contains(where:{$0.hasPrefix(".diskmate-")}) {return running}
 '''+swift[b:])
+    change("LargeItems.swift","readonly ? 0:5,minimumBytes,token,pointer","readonly ? 0:5,1,token,pointer")
     fixtures=Path(__file__).with_name("Trends.swift").read_text()
     with (source/"LargeItems.swift").open("a") as f:
         f.write("\n"+fixtures)
@@ -118,6 +119,22 @@ with tempfile.TemporaryDirectory(prefix=".diskmate-test-",dir=Path.home()) as tm
         tool("large",{"id":folder+"/../manual"},True)
         tool("large",{"id":folder+"-0000000000000000"},True)
         tool("plan",{"ids":[folder]},True)
+        old=home/"old"
+        old.mkdir()
+        f=old/"payload"
+        f.write_bytes(os.urandom(8192))
+        past=time.time()-35*86400
+        os.utime(f,(past,past))
+        os.utime(old,(past,past))
+        sizes.update({str(old):8192,str(f):8192})
+        (home/"support/Large.json").write_text(json.dumps(sizes))
+        aged=tool("large",{"days":30})
+        assert aged["total"]==2 and all(x["idleDays"]==35 for x in aged["items"]),aged
+        parent=next(i["id"] for i in aged["items"] if i["directory"])
+        assert cli("large","--id",parent,"--days","30")["total"]==1
+        os.utime(f,None)
+        assert tool("large",{"days":30})["total"]==0
+        assert cli("large","--id",parent,"--days","30")["total"]==0
         print("OK direct children, ranking, live size, scoped activity, omitted links, private titles and ID isolation")
         tool("trends", {"hours":2},True)
         assert tool("trends",{"hours":168})["sampleCount"]==0

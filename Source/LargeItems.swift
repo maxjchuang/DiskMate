@@ -26,6 +26,12 @@ struct LargeItem:Identifiable {
     let protectedContents:Bool
     let inode:ino_t
     let modified:Date?
+    var latestWrite:Date?
+    var estimated=false
+    var idleBusy:Bool?
+    func idle(_ links:FolderLinks?) -> Int? {
+        LargeIdle.days(path:path,write:latestWrite ?? modified,links:links,busy:idleBusy,partial:incomplete)
+    }
     var id:String {path}
     var name:String {(path as NSString).lastPathComponent}
     var short:String {path.hasPrefix(home+"/") ? "~"+path.dropFirst(home.count) : path}
@@ -142,7 +148,7 @@ private final class ScanJob {
         let pointer=Unmanaged.passUnretained(self).toOpaque()
         let readonly=protectedRoots.contains{ root.lowercased()==home.lowercased()+"/"+$0 } ||
             [home+"/Projects",home+"/.codex",home+"/Documents","/System/Volumes/VM"].contains(root)
-        let failures=scanLarge(root,excluding,readonly ? 0:5,minimumBytes,token,pointer) { context,name,bytes,isFolder,partial,guarded in
+        let failures=scanLarge(root,excluding,readonly ? 0:5,minimumBytes,token,pointer) { context,name,bytes,isFolder,partial,guarded,latest in
             guard let context,let name,let raw=String(validatingUTF8:name) else {return}
             let job=Unmanaged<ScanJob>.fromOpaque(context).takeUnretainedValue()
             var path=raw
@@ -152,8 +158,10 @@ private final class ScanJob {
             }
             guard let stat=metadata(path) else {return}
             let date=Date(timeIntervalSince1970:Double(stat.st_mtimespec.tv_sec)+Double(stat.st_mtimespec.tv_nsec)/1e9)
-            job.add(LargeItem(path:path,bytes:bytes,directory:isFolder != 0,incomplete:partial != 0,
-                              protectedContents:guarded != 0,inode:stat.st_ino,modified:date))
+            var row=LargeItem(path:path,bytes:bytes,directory:isFolder != 0,incomplete:partial != 0,
+                              protectedContents:guarded != 0,inode:stat.st_ino,modified:date)
+            row.latestWrite=max(date,Date(timeIntervalSince1970:Double(latest)))
+            job.add(row)
         }
         mutex.lock()
         errors+=Int(failures)
@@ -163,6 +171,7 @@ private final class ScanJob {
 
 func classify(_ entry:LargeItem, managed:[String:Target], usage:Usage) -> LargeItem {
     var row=entry
+    row.idleBusy=usage.valid ? usage.contains(entry.path):nil
     row.target=nil
     row.lock=nil
     row.level = .system
@@ -269,8 +278,9 @@ final class LargeBrowser:ObservableObject {
                 self.checking=false
                 self.usage=active
                 self.items=self.items.map { item in
-                    guard let (level,reason)=lookup[item.id] else {return item}
                     var row=item
+                    row.idleBusy=active.valid ? active.contains(row.path):nil
+                    guard let (level,reason)=lookup[item.id] else {return row}
                     if row.level != level || reason != nil {self.selected.remove(row.path)}
                     row.level=level
                     row.lock=reason
@@ -318,6 +328,7 @@ final class LargeBrowser:ObservableObject {
             let targets=Dictionary(uniqueKeysWithValues:catalog().map{($0.path,$0)})
             let active=Usage()
             var restored=[LargeItem]()
+            let dates=LargeIdle.dates(sizes)
             for (path,size) in sizes {
                 guard path.hasPrefix("/"),size>=minimumBytes,!path.contains("\0"),
                       let st=metadata(path), [S_IFDIR,S_IFREG].contains(st.st_mode & S_IFMT) else {continue}
@@ -330,6 +341,8 @@ final class LargeBrowser:ObservableObject {
                     row.level = .system
                     row.lock="缺少匹配的 pnpm"
                 }
+                row.latestWrite=dates[path]
+                row.estimated=directory
                 restored.append(row)
             }
             let sorted=restored.sorted{$0.bytes==$1.bytes ? $0.path<$1.path : $0.bytes>$1.bytes}
@@ -413,10 +426,14 @@ final class LargeBrowser:ObservableObject {
             do {
                 try fm.createDirectory(at:storage.deletingLastPathComponent(),withIntermediateDirectories:true,attributes:[.posixPermissions:0o700])
                 try JSONEncoder().encode(sizes).write(to:storage,options:.atomic)
+                let dates=Dictionary(uniqueKeysWithValues:items.compactMap{row in
+                    row.latestWrite.map{(row.path,$0)}
+                })
+                try JSONEncoder().encode(dates).write(to:Agent.support.appendingPathComponent("LargeDates.json"),options:.atomic)
             } catch { status+=" · 快照未保存" }
         }
     }
-    func clean(using model:Model) {
+    func clean(using model:Model,idleDays:Int=0) {
         guard !model.cleaning,!checking,!chosen.isEmpty else {return}
         let batch=chosen
         let total=nominal
@@ -433,7 +450,10 @@ final class LargeBrowser:ObservableObject {
             var notes=[String]()
             var completed=Set<String>()
             for item in batch {
-                do { notes.append(item.name+" · "+(try AgentPlans.withLock {try processLarge(item)})); completed.insert(item.path) }
+                do { notes.append(item.name+" · "+(try AgentPlans.withLock {
+                    if idleDays>0 {try LargeIdle.verify(item,minimum:idleDays)}
+                    return try processLarge(item)
+                })); completed.insert(item.path) }
                 catch {notes.append(item.name+" · "+error.localizedDescription)}
             }
             let done=completed
@@ -489,5 +509,46 @@ extension LargeItem {
         row.level = .system
         row.lock=lock ?? (bytes<minimumBytes ? "小于 100 MB · 只读":"仅供查看")
         return row
+    }
+}
+
+enum LargeIdle {
+    static func days(path:String,write:Date?,links:FolderLinks?,busy:Bool?,partial:Bool)->Int? {
+        days(path:path,write:write,sessions:links?.sessions(path),busy:busy,partial:partial)
+    }
+    static func days(path:String,write:Date?,sessions:[FolderSession]?,busy:Bool?,partial:Bool,now:Date=Date())->Int? {
+        guard busy==false,!partial,var latest=write,latest.timeIntervalSince1970>0 else {return nil}
+        if FolderLinks.relevant(path) {
+            guard let sessions,!sessions.isEmpty,!sessions.contains(where:{$0.active != false || $0.pinned}) else {return nil}
+            for item in sessions {latest=max(latest,item.date)}
+        }
+        return max(0,Int(now.timeIntervalSince(latest)/86400))
+    }
+    // Old snapshots contain only large entries. Propagate their current
+    // modification times upwards, then verify all descendants before removal.
+    static func dates(_ sizes:[String:Int64])->[String:Date] {
+        let saved=(try? Agent.snapshot("LargeDates.json",[String:Date].self)) ?? [:]
+        var result=[String:Date]()
+        for key in sizes.keys {
+            guard let st=metadata(key),[S_IFREG,S_IFDIR].contains(st.st_mode & S_IFMT) else {continue}
+            let date=max(currentDate(st),saved[key] ?? .distantPast)
+            var path=key
+            while path.hasPrefix("/") && path != "/" {
+                if sizes[path] != nil {result[path]=max(date,result[path] ?? .distantPast)}
+                path=(path as NSString).deletingLastPathComponent
+            }
+        }
+        return result
+    }
+    static func verify(_ item:LargeItem,minimum:Int) throws {
+        try checkIdentity(item)
+        let links=FolderLinks.relevant(item.path) ? try SessionIndex().folderSessions(titles:false):nil
+        let m=measureTree(item.path,Int32(InspectWorkspace))
+        let usage=Usage()
+        let latest=max(item.modified ?? .distantPast,Date(timeIntervalSince1970:Double(m.latestWrite)))
+        guard let n=days(path:item.path,write:latest,links:links,busy:usage.valid ? usage.contains(item.path):nil,
+                         partial:m.incomplete != 0),n>=minimum else {
+            throw Problem("存在近期活动或无法核实闲置时间，已跳过")
+        }
     }
 }

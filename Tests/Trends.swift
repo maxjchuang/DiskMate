@@ -87,6 +87,22 @@ func runTrendFixtures() throws {
     git.proof=MergeProof(number:15,source:"test",target:"main",tip:"123",url:nil)
     git.reason="未提交"
     precondition(git.mergeState=="已核实合入" && !git.ready)
+    let oldWrite=now.addingTimeInterval(-45*86400)
+    let sample=home+"/Documents/Codex/day/task"
+    precondition(LargeIdle.days(path:sample,write:oldWrite,sessions:[session(30)],busy:false,partial:false,now:now)==30)
+    precondition(LargeIdle.days(path:sample,write:now,sessions:[session(30)],busy:false,partial:false,now:now)==0)
+    precondition(LargeIdle.days(path:sample,write:oldWrite,sessions:[session(30,true)],busy:false,partial:false,now:now)==nil)
+    precondition(LargeIdle.days(path:sample,write:oldWrite,sessions:nil,busy:false,partial:false,now:now)==nil)
+    precondition(LargeIdle.days(path:home,write:oldWrite,sessions:nil,busy:true,partial:false,now:now)==nil)
+    precondition(LargeIdle.days(path:home,write:oldWrite,sessions:nil,busy:false,partial:true,now:now)==nil)
+    let testRoot=home+"/idle"
+    try fm.createDirectory(atPath:testRoot+"/nested",withIntermediateDirectories:true)
+    try Data(repeating:77,count:65536).write(to:URL(fileURLWithPath:testRoot+"/nested/item"))
+    let scan=ScanJob()
+    scan.crawl(testRoot)
+    let (entries,errors)=scan.take()
+    precondition(errors==0 && entries.count==3 && entries.allSatisfy{$0.latestWrite != nil && $0.bytes==65536})
+    print("OK recursive scan dates, idle thresholds, pinned sessions, busy and partial data")
     let browser=LargeBrowser()
     func item(_ path:String,_ inode:ino_t) -> LargeItem {
         var item=LargeItem(path:path,bytes:GB,directory:true,incomplete:false,protectedContents:false,inode:inode,modified:t)

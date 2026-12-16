@@ -95,6 +95,7 @@ struct ItemFacts {
         info["lock"]=row.lock
         info["inUse"]=busy
         info["latestWrite"]=latest.map(agentDate)
+        info["idleDays"]=LargeIdle.days(path:row.path,write:latest,sessions:sessions,busy:busy,partial:row.incomplete)
         info["exclusiveBytes"]=exclusive
         info["snapshotBytes"]=snapshot
         if let snapshot,!row.incomplete {info["deltaBytes"]=row.bytes-snapshot}
@@ -180,6 +181,7 @@ final class FolderProbe {
             if let target=row.target,case .pnpm(let generation)=target.action,(try? pnpmCommand(target,generation))==nil {
                 row.level = .system;row.lock="缺少匹配的 pnpm"
             }
+            row.latestWrite=modified
             let linked=links?.sessions(p)
             let exclusive=(!folder && st.st_nlink==1) ? privateFileBytes(p):-1
             return ItemFacts(row:row,files:m.files,latest:modified,processes:usage.processes(p),
@@ -249,6 +251,7 @@ enum LargeLookup {
         let sizes=try Agent.snapshot("Large.json",[String:Int64].self)
         let id=args["id"] as? String
         let path=try id.map{try resolve($0,previous:sizes)}
+        let minimum=args["days"] as? Int ?? 0
         let offset=args["sessionOffset"] as? Int ?? 0
         let verify=args["verify"] as? Bool==true
         if verify && (path==nil || args["snapshot"] as? Bool==true) {throw Problem("远端核查需要实测的指定 ID")}
@@ -284,7 +287,11 @@ enum LargeLookup {
                 }
                 return fallback
             }
-            var result=Agent.page(report.children,args){child in
+            let filtered=report.children.filter{ child in
+                minimum==0 || (LargeIdle.days(path:child.row.path,write:child.latest,sessions:child.sessions,
+                    busy:child.busy,partial:child.row.incomplete) ?? -1)>=minimum
+            }
+            var result=Agent.page(filtered,args){child in
                 child.json(id:identify(child.row.path,baseID:id,previous:sizes))
             }
             result["item"]=report.parent.json(id:id)
@@ -303,12 +310,23 @@ enum LargeLookup {
             return result
         }
         let links=try? SessionIndex().folderSessions(titles:args["titles"] as? Bool==true)
-        let rows=sizes.filter{entry in path.map{direct(entry.key,in:$0)} ?? true}
+        let dates=minimum>0 ? LargeIdle.dates(sizes):[:]
+        let usage=minimum>0 ? Usage():nil
+        func idle(_ key:String) -> Int? {
+            LargeIdle.days(path:key,write:dates[key],links:links,busy:usage?.valid==true ? usage?.contains(key):nil,partial:false)
+        }
+        let rows=sizes.filter{entry in
+            (path.map{direct(entry.key,in:$0)} ?? true) && (minimum==0 || (idle(entry.key) ?? -1)>=minimum)
+        }
             .sorted{$0.value==$1.value ? $0.key<$1.key:$0.value>$1.value}
         var result=Agent.page(rows,args){ pair in
             let st=metadata(pair.key)
             var info:JSONObject=["id":agentID("large",pair.key),"path":abbreviated(pair.key),"bytes":pair.value,
                     "eligible":false,"exists":st != nil,"directory":(st?.st_mode ?? 0) & S_IFMT == S_IFDIR]
+            if minimum>0 {
+                info["idleDays"]=idle(pair.key)
+                info["idleEstimated"]=(st?.st_mode ?? 0) & S_IFMT == S_IFDIR
+            }
             if let matches=links?.sessions(pair.key) {
                 info["lastSession"]=matches.first?.json
                 info["relatedSessionCount"]=matches.count

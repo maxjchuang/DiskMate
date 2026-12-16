@@ -9,7 +9,7 @@ typedef struct {
 Measurement measureTree(const char *path, int inspect);
 int64_t volumeUsage(const char *path);
 
-typedef void (*LargeEntry)(void *context, const char *path, int64_t bytes, int directory, int partial, int guarded);
+typedef void (*LargeEntry)(void *context, const char *path, int64_t bytes, int directory, int partial, int guarded, int64_t latest);
 typedef struct ScanToken ScanToken;
 ScanToken *newScanToken(void);
 void stopScan(ScanToken *token);

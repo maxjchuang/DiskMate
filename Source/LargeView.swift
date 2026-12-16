@@ -26,6 +26,27 @@ struct LargeView:View {
     @State private var threshold:Int64=GB
     @State private var access=0
     @State private var confirm=false
+    @State private var idlePreset=0
+    @State private var customDays=45
+    private var days:Int {idlePreset<0 ? min(36500,max(1,customDays)):idlePreset}
+    private var idleFilter:some View {
+        HStack(spacing:5) {
+            Picker("闲置时间",selection:$idlePreset) {
+                Text("不限闲置时间").tag(0)
+                ForEach([7,14,30,60,90,180,365],id:\.self) { n in
+                    Text("闲置 ≥ \(n) 天").tag(n)
+                }
+                Text("自定义天数").tag(-1)
+            }.labelsHidden().frame(width:141)
+            if idlePreset<0 {
+                Text("≥")
+                TextField("天数",value:$customDays,format:.number.grouping(.never))
+                    .frame(width:52).textFieldStyle(.roundedBorder)
+                    .onSubmit {customDays=days}
+                Stepper("天",value:$customDays,in:1...36500)
+            }
+        }.help("按最近写入与关联会话活动中较晚的时间计算。占用中、置顶及时间不明的项目不参与闲置筛选。")
+    }
 
     private var live:FolderReport? {
         guard let folder,level.report?.parent.row.path==folder else {return nil}
@@ -43,7 +64,7 @@ struct LargeView:View {
             source=browser.items.filter{LargeLookup.direct($0.path,in:folder)}
         } else {source=browser.items}
         return source.filter {row in
-            row.bytes>=threshold && (kind==0 || row.directory==(kind==2)) &&
+            (days==0 || (row.idle(links) ?? -1)>=days) && row.bytes>=threshold && (kind==0 || row.directory==(kind==2)) &&
             (access==0 || (access==1 && row.selectable) || (access==2 && browser.selected.contains(row.id)) || (access==3 && !row.selectable)) &&
             (query.isEmpty || (folder==nil ? row.short:row.name).localizedCaseInsensitiveContains(query))
         }
@@ -105,12 +126,13 @@ struct LargeView:View {
                 Text("启动磁盘").fontWeight(.medium)
                 Text("点文件夹进入下一层，点 ⓘ 查看判断依据").foregroundStyle(dim)
                 Spacer()
-                Text("文件夹含子项，避免重复计算").foregroundStyle(dim)
+                if days==0 {Text("文件夹含子项，避免重复计算").foregroundStyle(dim)}
             }
+            idleFilter
         }.disabled(model.cleaning).font(.callout).padding(.horizontal,22).padding(.bottom,10)
     }
     private func resetFilters() {
-        query="";kind=0;access=0;threshold=folder==nil ? minimumBytes:0
+        idlePreset=0;query="";kind=0;access=0;threshold=folder==nil ? minimumBytes:0
     }
     private func reload() {
         if !stack.isEmpty {restore(0)}
@@ -180,6 +202,10 @@ struct LargeView:View {
             }.padding(.horizontal,20).padding(.vertical,13).background(paper)
         }
         .onAppear {refreshLinks()}
+        .onChange(of:days){_,n in
+            browser.selected=[]
+            if n>0 {refreshLinks();browser.refreshUsage()}
+        }
         .onChange(of:level.report?.measured){_,stamp in
             if stamp != nil,threshold==minimumBytes,let first=live?.children.first,first.row.bytes<minimumBytes {threshold=0}
         }
@@ -192,6 +218,7 @@ struct LargeView:View {
         .sheet(isPresented:$confirm) {
             VStack(alignment:.leading,spacing:14) {
                 Text("复核 \(browser.chosen.count) 项 · "+amount(browser.nominal)).font(.title2.bold())
+                if days>0 {Text("闲置至少 \(days) 天 · 处理前会重新核对所有子项的写入及会话活动。").foregroundStyle(teal)}
                 Text("手选文件和文件夹会整体移入废纸篓。专用命令可能永久移除缓存或设备数据。执行前复查路径、文件大小及占用。")
                     .foregroundStyle(dim).fixedSize(horizontal:false,vertical:true)
                 ScrollView {
@@ -220,7 +247,7 @@ struct LargeView:View {
                 HStack {
                     Spacer()
                     Button("取消"){confirm=false}.keyboardShortcut(.cancelAction)
-                    Button("确认处理",role:.destructive){confirm=false;browser.clean(using:model)}
+                    Button("确认处理",role:.destructive){confirm=false;browser.clean(using:model,idleDays:days)}
                         .buttonStyle(.borderedProminent).tint(.red).disabled(browser.selected.isEmpty)
                 }
             }.frame(width:530).padding(24)
@@ -233,6 +260,7 @@ struct LargeView:View {
             HStack {
                 Text((folder==nil ? "全部位置":"仅本层")+" · \(results.count) 项")
                 Spacer()
+                if days>0 {Text("≥ \(days) 天 · 估算项清理前复核").foregroundStyle(teal)}
                 Text("占用从大到小 ↓")
             }.font(.caption).foregroundStyle(dim).padding(.horizontal,17).padding(.vertical,8)
             Divider()
@@ -241,8 +269,8 @@ struct LargeView:View {
                     if browser.running || level.loading {ProgressView().controlSize(.small)}
                     else {Image(systemName:"folder.badge.questionmark").font(.largeTitle)}
                     Text(browser.running || level.loading ? "正在检查本层项目…" : "没有符合条件的项目")
-                    if !level.loading && (threshold>0 || kind != 0 || access != 0 || !query.isEmpty) {
-                        Button(folder==nil ? "查看 100 MB 以上的全部项目":"显示本层所有大小"){resetFilters()}
+                    if !level.loading && (days>0 || threshold>0 || kind != 0 || access != 0 || !query.isEmpty) {
+                        Button(days>0 ? "重置筛选":folder==nil ? "查看 100 MB 以上的全部项目":"显示本层所有大小"){resetFilters()}
                     }
                 }.foregroundStyle(dim).frame(maxWidth:.infinity,maxHeight:.infinity)
             } else {
@@ -264,7 +292,7 @@ struct LargeView:View {
         let advice=FileAdvice.describe(row)
         let recent=facts?.sessions?.first ?? links?.sessions(row.path)?.first
         return HStack(spacing:9) {
-            if row.selectable {
+            if row.selectable && (days==0 || (row.idle(links) ?? -1)>=days) {
                 Toggle("",isOn:Binding(get:{on},set:{value in
                     if value != browser.selected.contains(row.id) {browser.toggle(row)}
                 })).toggleStyle(.checkbox).labelsHidden().frame(width:18)
@@ -280,7 +308,7 @@ struct LargeView:View {
                     VStack(alignment:.leading,spacing:4) {
                         Text(row.name).lineLimit(1).fontWeight(.medium).truncationMode(.middle)
                         if let recent {
-                            Text(recent.display+" · 闲置 "+String(recent.idle)+" 天").font(.caption).foregroundStyle(teal).lineLimit(1)
+                            Text(recent.display+" · 会话闲置 "+String(recent.idle)+" 天").font(.caption).foregroundStyle(teal).lineLimit(1)
                         }
                         Text(folder==nil ? row.short:(facts?.advice.role ?? advice.role)+" · "+(facts.map{String($0.files)+" 个文件"} ?? "快照"))
                             .lineLimit(1).truncationMode(.middle).font(.caption).foregroundStyle(dim)
@@ -291,6 +319,9 @@ struct LargeView:View {
                                 Text(amount(row.bytes-old,signed:true)).font(.caption).foregroundStyle(old<row.bytes ? amber:teal)
                             }
                             Text((row.incomplete ? "≥ ":"")+amount(row.bytes)).fontWeight(.semibold).monospacedDigit()
+                        }
+                        if days>0,let n=row.idle(links) {
+                            Text((row.estimated ? "估算 ":"")+"闲置 \(n) 天").font(.caption).foregroundStyle(teal)
                         }
                         Text(row.lock ?? facts?.decision ?? advice.decision)
                             .foregroundStyle(row.level == .sensitive ? amber:dim).font(.caption).lineLimit(1)
@@ -373,7 +404,7 @@ struct LargeView:View {
             HStack {
                 Button("在访达中显示"){NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:row.path)])}
                 Spacer()
-                if row.selectable {
+                if row.selectable && (days==0 || (row.idle(links) ?? -1)>=days) {
                     Button(browser.selected.contains(row.path) ? "取消选择":"选择此项"){browser.toggle(row)}
                         .disabled(model.cleaning || browser.checking || review.loading || level.loading)
                 } else {Text("仅查看").foregroundStyle(dim).font(.callout)}

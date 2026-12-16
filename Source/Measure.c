@@ -114,7 +114,7 @@ static void walk(int fd, dev_t device, int inspect, Measurement *result, int dep
         .commonattr = ATTR_BULK_REQUIRED | ATTR_CMN_OBJTYPE,
         .fileattr = ATTR_FILE_ALLOCSIZE
     };
-    int dated=inspect==InspectWorkspace || inspect==InspectDependency;
+    int dated=browser || inspect==InspectWorkspace || inspect==InspectDependency;
     if (dated) attrs.commonattr|=ATTR_CMN_MODTIME;
     char *buffer = malloc(65536);
     if (!buffer || depth>180) { result->incomplete=1; free(buffer); return; }
@@ -164,7 +164,7 @@ static void walk(int fd, dev_t device, int inspect, Measurement *result, int dep
                     result->protectedTree|=sub.protectedTree;
                     result->incomplete|=sub.incomplete;
                     if (browser && sub.bytes>=browser->minimum && !atomic_load(&browser->token->cancelled))
-                        browser->callback(browser->context,browser->path,sub.bytes,1,sub.incomplete,guarded||sub.protectedTree);
+                        browser->callback(browser->context,browser->path,sub.bytes,1,sub.incomplete,guarded||sub.protectedTree,sub.latestWrite);
                 } else result->incomplete=1;
                 if (child>=0) close(child);
                 if (browser) browser->path[length]=0;
@@ -173,8 +173,8 @@ static void walk(int fd, dev_t device, int inspect, Measurement *result, int dep
                 if (entry->fields.fileattr & ATTR_FILE_ALLOCSIZE) result->bytes+=(dated ? entry->dated.allocated : entry->allocated);
                 else result->incomplete=1;
                 if (browser && entry->type==VREG && (entry->fields.fileattr & ATTR_FILE_ALLOCSIZE) &&
-                    entry->allocated>=browser->minimum && extend(browser,length,name)) {
-                    browser->callback(browser->context,browser->path,entry->allocated,0,0,guarded);
+                    entry->dated.allocated>=browser->minimum && extend(browser,length,name)) {
+                    browser->callback(browser->context,browser->path,entry->dated.allocated,0,0,guarded,entry->dated.modified.tv_sec);
                     browser->path[length]=0;
                 }
                 result->files++;
@@ -229,7 +229,7 @@ int scanLarge(const char *root, const char *excluded, int inspect, int64_t minim
     const char *name=strrchr(root,'/');
     int guarded=project(name ? name+1 : root,5);
     if (S_ISREG(st.st_mode)) {
-        if (st.st_blocks*512>=minimum) callback(context,root,st.st_blocks*512,0,0,guarded);
+        if (st.st_blocks*512>=minimum) callback(context,root,st.st_blocks*512,0,0,guarded,st.st_mtimespec.tv_sec);
         return 0;
     }
     if (!S_ISDIR(st.st_mode)) return 0;
@@ -239,7 +239,7 @@ int scanLarge(const char *root, const char *excluded, int inspect, int64_t minim
     walk(fd,st.st_dev,inspect,&result,0,&b,NULL);
     close(fd);
     if (!atomic_load(&token->cancelled) && result.bytes>=minimum && !excluded && strcmp(root,"/"))
-        callback(context,root,result.bytes,1,result.incomplete,guarded || result.protectedTree);
+        callback(context,root,result.bytes,1,result.incomplete,guarded || result.protectedTree,result.latestWrite);
     return b.errors + (result.incomplete && !b.errors);
 }
 int privateEntryName(const char *name) { return project(name,5); }

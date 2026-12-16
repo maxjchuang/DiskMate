@@ -26,7 +26,7 @@ enum AgentTransport {
         Tool("lark","只读统计飞书占用。candidates 单列普通 HTTP 和编译缓存，需明确授权并指定 ID。网页离线存储、聊天和附件受保护。"),
         Tool("status","读取启动盘真实可用字节、总量、虚拟内存和版本。"),
         Tool("scan","并发扫描高频大户，返回清理影响、锁定原因和相对上次体检的增减。full 加入慢速目录，safe 仅核查可重建缓存。",["full","safe"]+paging),
-        Tool("large","列出大项及 ID。传 id 实测该项、直接子项和保留建议。snapshot 仅查快照。按最后活跃时间返回关联会话与风险。titles 附带标题，sessionOffset 翻页。verify 对指定工作树查询 MR/PR。全程只读。",["id","titles","snapshot","sessionOffset","verify"]+paging),
+        Tool("large","列出大项及 ID。days 筛选至少闲置的整天数，快照目录为估算。传 id 实测该项、直接子项和保留建议。snapshot 仅查快照。按最后活跃时间返回关联会话与风险。titles 附带标题，sessionOffset 翻页。verify 对指定工作树查询 MR/PR。全程只读。",["id","titles","snapshot","sessionOffset","verify","days"]+paging),
         Tool("analyze","按 scan 返回的 ID 实时重查影响、体积、占用与保护状态。",["id"],["id"]),
         Tool("worktrees","核对已登记的 Git 工作树。bytes 只计可重建依赖。discover 刷新本机登记缓存，measure 实测整树，verify 仅针对一个 ID 并可能联系 MR/PR 服务。",["id","measure","discover","verify"]+paging),
         Tool("sessions","只读分析 Codex 工作目录和会话，不读取对话正文。按 ID 返回标题及关联关系。files 仅列出指定工作目录文件。",["id","days","titles","files"]+paging),
