@@ -60,11 +60,15 @@ with tempfile.TemporaryDirectory(prefix=".diskmate-test-",dir=Path.home()) as tm
         if metadata(home+"/restart") != nil && children(root).contains(where:{$0.hasPrefix(".diskmate-")}) {return running}
 '''+swift[b:])
     change("LargeItems.swift","readonly ? 0:5,minimumBytes,token,pointer","readonly ? 0:5,1,token,pointer")
-    fixtures=Path(__file__).with_name("Trends.swift").read_text()
+    fixtures=Path(__file__).with_name("Trends.swift").read_text()+Path(__file__).with_name("ManualGit.swift").read_text()
+    change("WorktreeGit.swift","        let options=[",'''        if path==home+"/manual-fixture" || path==home+"/main-fixture/.git" {
+            return try fakeGit(path,arguments,mutation)
+        }
+        let options=[''')
     with (source/"LargeItems.swift").open("a") as f:
         f.write("\n"+fixtures)
     change("main.swift","// Route headless","try runTrendFixtures()\n// Route headless")
-    change("main.swift","try runTrendFixtures()", 'if CommandLine.arguments.contains("--test-trends") {try runTrendFixtures();exit(0)}')
+    change("main.swift","try runTrendFixtures()", 'if CommandLine.arguments.contains("--test-trends") {try runTrendFixtures();try checkManualGit();exit(0)}')
     change("build.sh","-O -whole-module-optimization","-Onone")
     subprocess.run(["zsh",source/"build.sh"],check=True)
     binary=base/"DiskMate.app/Contents/Resources/diskmate"

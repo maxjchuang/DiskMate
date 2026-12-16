@@ -51,6 +51,7 @@ struct TreeImpact {
     var submodules=false
     var hidden=false
     var complete=false
+    var statusDigest=""
 
     var consequence:String {
         var notes=[String]()
@@ -83,8 +84,8 @@ extension TreeInspector {
             result.head=try git(path,["rev-parse","--verify","HEAD"])
             let name=try git(path,["branch","--show-current"])
             result.branch=name.isEmpty ? nil:name
-            var entries=try git(path,["status","--porcelain=v1","-z","--untracked-files=all","--ignore-submodules=none"])
-                .split(separator:"\0").makeIterator()
+            let status=try git(path,["status","--porcelain=v1","-z","--untracked-files=all","--ignore-submodules=none"])
+            var entries=status.split(separator:"\0").makeIterator()
             while let entry=entries.next() {
                 let flags=entry.prefix(2)
                 if flags=="??" {result.untracked+=1} else {result.tracked+=1}
@@ -103,6 +104,7 @@ extension TreeInspector {
                     result.ignored.append(String(entry))
                 }
             }
+            result.statusDigest=digest(Data((status+"\0"+ignored).utf8))
             result.complete=true
         } catch {result.complete=false}
         return result

@@ -309,7 +309,7 @@ struct Dashboard:View {
 
 enum QuickArea:String,CaseIterable {
     case dependencies="闲置工作树依赖"
-    case merged="已合入工作树"
+    case merged="移除工作树"
     case workspace="Codex 工作区"
     var icon:String {
         switch self {
@@ -321,7 +321,7 @@ enum QuickArea:String,CaseIterable {
     var impact:String {
         switch self {
         case .dependencies:return "仅清依赖，保留源码和分支"
-        case .merged:return "核实合入后移除工作树及本地分支"
+        case .merged:return "手动复核 · 有风险的项目逐项确认"
         case .workspace:return "按文件复核，保留对话和成果"
         }
     }
@@ -344,7 +344,7 @@ struct QuickMaintenance:View {
         case .merged:
             if trees.scanning && !trees.idleScanning {return "核实中 · 已查 \(trees.rows.count) 项"}
             guard trees.inspected else {return "点击核查 MR / PR 和本地改动"}
-            let rows=trees.candidates
+            let rows=trees.rows.filter{$0.manualAllowed}
             if rows.isEmpty {return "已查 \(trees.rows.count) 项 · 暂无候选"}
             return "\(rows.count) 项 · "+trees.selectedSize(rows)
         case .workspace:

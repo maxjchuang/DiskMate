@@ -87,7 +87,7 @@ final class Worktrees: ObservableObject {
     private let queue=DispatchQueue(label:"DiskMate.Worktrees",qos:.utility)
     private let cli:String?
     var candidates:[TreeRow] {rows.filter{$0.ready}}
-    var chosen:[TreeRow] {rows.filter{$0.ready && selected.contains($0.path)}}
+    var chosen:[TreeRow] {rows.filter{$0.manualAllowed && selected.contains($0.path)}}
     var nextRun:Date {lastRun.addingTimeInterval(86400)}
 
     init(preferences:UserDefaults = .standard,cli:String?=TreeInspector.findCLI()) {
@@ -197,7 +197,7 @@ final class Worktrees: ObservableObject {
                     if !localOnly {self.sizes=self.sizes.filter{livePaths.contains($0.key) && $0.value.belongs(to:$0.key)}}
                     else {self.coverage="已登记的仓库 · 完整检查可发现新仓库"}
                     let batch=self.candidates
-                    self.status="检查 \(self.rows.count) 个 · 可清理 \(batch.count) 个"+gaps
+                    self.status="检查 \(self.rows.count) 个 · 符合自动条件 \(batch.count) 个"+gaps
                     if automatic && !batch.isEmpty {
                         self.perform(batch,model:model,inspector:inspector,automatic:true)
                     } else {
@@ -230,14 +230,15 @@ final class Worktrees: ObservableObject {
         }
     }
 
-    func cleanSelected(_ model:Model) {
+    func cleanSelected(_ model:Model,approved:Set<String>) {
+        guard chosen.allSatisfy({$0.ready || approved.contains($0.path)}) else {return}
         guard !busy,!model.cleaning,!chosen.isEmpty,chosen.allSatisfy({!measuring.contains($0.path)}) else {return}
         busy=true
         model.cleaning=true
-        perform(chosen,model:model,inspector:TreeInspector(host:host,cli:cli),automatic:false)
+        perform(chosen,model:model,inspector:TreeInspector(host:host,cli:cli),automatic:false,approved:approved)
     }
 
-    private func perform(_ batch:[TreeRow],model:Model,inspector:TreeInspector,automatic:Bool) {
+    private func perform(_ batch:[TreeRow],model:Model,inspector:TreeInspector,automatic:Bool,approved:Set<String>=[]) {
         let measured=sizes
         let skipped=automatic ? rows.filter{!$0.ready}.map{$0.label+" · "+($0.reason ?? "保留")} : []
         queue.async {
@@ -251,7 +252,10 @@ final class Worktrees: ObservableObject {
                 let prefix=row.short+" · "+size+" · "+(row.proof?.label ?? "Git")+" · "
                 do {
                     guard before != nil else {throw Problem("磁盘读数不可用")}
-                    let message=try AgentPlans.withLock {try inspector.remove(row)}
+                    let message=try AgentPlans.withLock {
+                        if automatic {return try inspector.remove(row)}
+                        return try inspector.removeReviewed(row,approved:approved)
+                    }
                     notes.append(prefix+message)
                     removed.append(row.path)
                 } catch {

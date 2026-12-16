@@ -39,6 +39,21 @@ struct MergeProof: Equatable {
 struct TreeRow: Identifiable {
     let path: String
     var impact=TreeImpact()
+    var linked:LinkedTree?
+    var manualAllowed:Bool {ready || (linked != nil && impact.complete && !impact.inUse)}
+    var removalEffect:String {
+        if ready {return "移除工作树并尝试安全删除已合入的本地分支"}
+        if linked?.branch==nil {return "游离 HEAD 没有分支保护，移除后提交可能无法找回"}
+        return "只移除工作树，保留本地分支及已提交内容"
+    }
+    var lossSummary:String {
+        var parts=["已跟踪改动 \(impact.tracked) 项","未跟踪文件 \(impact.untracked) 项"]
+        if !impact.ignored.isEmpty {parts.append("忽略项包括 "+impact.ignored.prefix(3).joined(separator:"、"))}
+        if impact.dependencies {parts.append("依赖及构建缓存需重建")}
+        if impact.hidden {parts.append("存在冲突或隐藏改动")}
+        if impact.submodules {parts.append("含子模块")}
+        return parts.joined(separator:" · ")
+    }
     var checkout: Checkout?
     var proof: MergeProof?
     var pending:ReviewState?
@@ -334,7 +349,7 @@ struct TreeInspector {
     func evaluate(_ path:String,usage:Usage,activity:[String:Int64]=[:]) -> TreeRow {
         var row=TreeRow(path:path)
         row.impact=inspectImpact(path,usage:usage)
-        if let linked=try? linkedTree(path) {row.activity=TreeActivity.read(linked,inspector:self,sessions:activity)}
+        if let linked=try? linkedTree(path) {row.linked=linked;row.activity=TreeActivity.read(linked,inspector:self,sessions:activity)}
         do {
             let tree=try inspect(path)
             row.checkout=tree
@@ -346,6 +361,38 @@ struct TreeInspector {
             row.pending=state;row.reason=state.localizedDescription
         } catch {row.reason=error.localizedDescription}
         return row
+    }
+
+    // Separate hand-picked path. No automatic or agent caller supplies approvals.
+    func removeReviewed(_ row:TreeRow,approved:Set<String>) throws -> String {
+        if row.ready {return try remove(row)}
+        guard approved.contains(row.path),row.manualAllowed,let tree=row.linked,
+              tree.path==row.path,try linkedTree(row.path)==tree else {throw Problem("缺少风险确认或工作树登记已变化")}
+        func idle(_ usage:Usage) throws {
+            guard usage.valid,!usage.contains(tree.path),!usage.contains(tree.admin) else {
+                throw Problem("工作树在用或占用未知，已跳过")
+            }
+            for flag in ["locked","index.lock","HEAD.lock","MERGE_HEAD","REVERT_HEAD","CHERRY_PICK_HEAD",
+                         "BISECT_START","rebase-apply","rebase-merge","sequencer"] {
+                guard metadata(tree.admin+"/"+flag)==nil,errno==ENOENT else {throw Problem("Git 操作未结束或登记受保护")}
+            }
+        }
+        let usage=Usage()
+        try idle(usage)
+        let fresh=inspectImpact(row.path,usage:usage)
+        guard fresh.complete,fresh.head==tree.head,fresh.branch==tree.branch,
+              fresh.statusDigest==row.impact.statusDigest,!fresh.statusDigest.isEmpty,
+              fresh.hidden==row.impact.hidden,fresh.submodules==row.impact.submodules else {
+            throw Problem("本地改动清单已变化，请重新检查并复核")
+        }
+        try idle(Usage())
+        guard try linkedTree(row.path)==tree else {throw Problem("工作树或提交已变化")}
+        _=try git(tree.common,["worktree","remove","--force","--",tree.path],mutation:true)
+        guard metadata(tree.path)==nil,errno==ENOENT,
+              try !git(tree.common,["worktree","list","--porcelain","-z"]).contains("worktree "+tree.path+"\0") else {
+            throw Problem("请核查工作树移除结果")
+        }
+        return tree.branch==nil ? "已手动移除游离工作树":"已手动移除工作树，保留本地分支"
     }
 
     func remove(_ row:TreeRow) throws -> String {

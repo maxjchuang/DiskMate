@@ -13,6 +13,7 @@ struct WorktreeView:View {
     @State private var detail:TreeRow?
     @State private var byPrivate=false
     @State private var onlyReady=false
+    @State private var approved=Set<String>()
     private var visible:[TreeRow] {
         trees.rows.filter { row in
             (!onlyReady || row.ready) && (query.isEmpty || row.path.localizedCaseInsensitiveContains(query) ||
@@ -30,12 +31,12 @@ struct WorktreeView:View {
             if quick==nil {
             HStack {
                 Picker("工作树操作",selection:$idle) {
-                    Text("已合入工作树").tag(false)
+                    Text("移除工作树").tag(false)
                     Text("闲置依赖").tag(true)
                 }.pickerStyle(.segmented).labelsHidden().frame(width:264)
                     .disabled(trees.busy || model.cleaning || !trees.measuring.isEmpty)
                 Spacer()
-                Text(idle ? "仅清理可重建缓存":"移除已合入的工作树及本地分支").font(.callout).foregroundStyle(dim)
+                Text(idle ? "仅清理可重建缓存":"手动逐项复核，自动移除仅限已合入且无改动的工作树").font(.callout).foregroundStyle(dim)
             }.padding(.horizontal,22).padding(.top,12)
             }
             if quick == .dependencies || (quick==nil && idle) {
@@ -43,7 +44,6 @@ struct WorktreeView:View {
             } else {
                 HStack(spacing:0) {
                     mergedView.onAppear {
-                        if quick != nil {onlyReady=true}
                         if (!trees.inspected || (trees.quickMerged && quick==nil)) && !trees.busy {
                             trees.scan(model,quick:quick != nil)
                         }
@@ -65,7 +65,7 @@ struct WorktreeView:View {
                     if value {confirmAuto=true} else {trees.setAutomatic(false,model:model)}
                 })).toggleStyle(.switch).tint(teal)
                     .disabled(trees.busy || model.cleaning || !trees.measuring.isEmpty)
-                Text(trees.enabled ? "下次检查 "+trees.nextRun.formatted(date:.abbreviated,time:.shortened) : "仅处理已合入、无改动且空闲的工作树")
+                Text(trees.enabled ? "下次检查 "+trees.nextRun.formatted(date:.abbreviated,time:.shortened) : "自动模式仅处理已合入、无改动且空闲的工作树")
                     .font(.callout).foregroundStyle(dim)
                 Spacer()
                 Button("核查设置"){setup=true}.disabled(trees.busy || model.cleaning || !trees.measuring.isEmpty)
@@ -85,7 +85,7 @@ struct WorktreeView:View {
                     Text("目录占用 ↓").tag(false)
                     Text("独占空间 ↓").tag(true)
                 }.labelsHidden().frame(width:130)
-                Toggle("仅可清理",isOn:$onlyReady)
+                Toggle("仅符合自动条件",isOn:$onlyReady)
                 TextField("搜索仓库、分支或路径",text:$query).textFieldStyle(.roundedBorder).frame(width:detail==nil ? 208:125)
             }.padding(.horizontal,22).padding(.vertical,10)
             Divider()
@@ -109,7 +109,7 @@ struct WorktreeView:View {
                 VStack(spacing:12) {
                     if trees.busy {ProgressView().controlSize(.small)}
                     else {Image(systemName:"arrow.triangle.branch").font(.title).foregroundStyle(teal)}
-                    Text(trees.busy || !trees.inspected ? trees.status:onlyReady ? "暂无可移除的工作树，取消「仅可清理」查看保留原因":"没有符合条件的工作树")
+                    Text(trees.busy || !trees.inspected ? trees.status:onlyReady ? "暂无符合自动条件的项目，取消筛选可手动选择":"没有符合条件的工作树")
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
             } else {
                 ScrollView {
@@ -126,9 +126,9 @@ struct WorktreeView:View {
                 if trees.busy {ProgressView().controlSize(.small)}
                 Text(trees.status).lineLimit(1).truncationMode(.middle).foregroundStyle(dim)
                 Spacer()
-                Button("全选可清理项"){trees.selected=Set(visible.filter{$0.ready}.map(\.path))}
+                Button("全选符合自动条件项"){trees.selected=Set(visible.filter{$0.ready}.map(\.path))}
                     .buttonStyle(.plain).foregroundStyle(teal).disabled(trees.busy || !visible.contains{$0.ready})
-                Button("复核清理 · \(trees.selected.count)"){confirmBatch=true}
+                Button("复核清理 · \(trees.selected.count)"){approved=[];confirmBatch=true}
                     .controlSize(.large).buttonStyle(.borderedProminent).tint(teal)
                     .disabled(trees.busy || trees.selected.isEmpty || model.cleaning || trees.chosen.contains{trees.measuring.contains($0.path)})
             }.padding(18).background(paper)
@@ -149,7 +149,7 @@ struct WorktreeView:View {
                             if let bytes=entry.cacheBytes {
                                 Text("闲置依赖 · 清理 \(entry.removed) / \(entry.checked) 个工作树的缓存 · "+amount(bytes))
                             } else {
-                                Text("已合入工作树 · 移除 \(entry.removed) / \(entry.checked) 个")
+                                Text("工作树 · 移除 \(entry.removed) / \(entry.checked) 个")
                             }
                             Text("可用空间净变化 "+(entry.delta.map{amount($0,signed:true)} ?? "未知"))
                             ForEach(entry.messages.indices,id:\.self){i in Text(entry.messages[i]).font(.callout).foregroundStyle(dim).textSelection(.enabled)}
@@ -163,10 +163,10 @@ struct WorktreeView:View {
 
     private func item(_ row:TreeRow) -> some View {
         HStack(spacing:14) {
-            if row.ready {
+            if row.manualAllowed {
                 Toggle("",isOn:Binding(get:{trees.selected.contains(row.path)},set:{value in
                     if value {trees.selected.insert(row.path)} else {trees.selected.remove(row.path)}
-                })).toggleStyle(.checkbox).labelsHidden().disabled(trees.busy || model.cleaning)
+                })).toggleStyle(.checkbox).labelsHidden().accessibilityLabel("选择工作树 "+row.label).disabled(trees.busy || model.cleaning)
             } else {Color.clear.frame(width:16,height:16)}
             Button {detail=row} label:{
                 HStack(spacing:10) {
@@ -176,7 +176,7 @@ struct WorktreeView:View {
                         Text(row.activity.latest.map{"活动 "+$0.formatted(date:.numeric,time:.shortened)} ?? "活动时间未核实").font(.caption).foregroundStyle(dim)
                     }.frame(maxWidth:.infinity,alignment:.leading)
                     VStack(alignment:.trailing,spacing:5) {
-                        Text(row.reason ?? "可清理").foregroundStyle(row.ready ? teal:dim).lineLimit(2)
+                        Text(row.ready ? "符合自动条件":row.manualAllowed ? "手动确认风险":"暂不可处理").foregroundStyle(row.ready ? teal:amber).lineLimit(2)
                         Text(row.reviewLabel+" · "+row.mergeState)
                             .font(.caption).foregroundStyle(dim)
                     }.frame(width:detail==nil ? 183:130,alignment:.trailing)
@@ -216,7 +216,7 @@ struct WorktreeView:View {
                     Divider()
                     Label(row.reason ?? "符合清理条件",systemImage:row.ready ? "checkmark.circle":"info.circle")
                         .fontWeight(.medium).foregroundStyle(row.ready ? teal:amber)
-                    Text(impact.consequence)
+                    Text(row.lossSummary)
                     if impact.complete {
                         Text("已跟踪改动 \(impact.tracked) 项，未跟踪文件 \(impact.untracked) 项")
                         if !impact.examples.isEmpty {
@@ -228,8 +228,7 @@ struct WorktreeView:View {
                             Text(impact.ignored.joined(separator:"\n")).font(.caption.monospaced()).textSelection(.enabled)
                         }
                     }
-                    Text(impact.branch == nil ? "若移除，检出目录会消失。没有其他引用的游离提交可能被 Git 回收。" :
-                         "若通过清理，Git 会移除整个目录，并尝试删除上方本地分支。远程分支保留。")
+                    Text(row.removalEffect+"。远程分支保留。")
                     Text("操作不经过废纸篓。").foregroundStyle(amber)
                 }.frame(maxWidth:.infinity,alignment:.leading)
             }
@@ -260,14 +259,26 @@ struct WorktreeView:View {
                         ForEach(trees.chosen) {row in
                             Text(row.label+"   "+trees.sizeLabel(row.path)).fontWeight(.semibold)
                             Text(row.path).textSelection(.enabled)
-                            Text(row.impact.consequence).font(.callout)
-                            Text((row.proof?.label ?? "Git")+" · "+(row.checkout?.branch ?? "游离工作树")).foregroundStyle(dim)
+                            Text(row.branchName+" · "+row.reviewLabel+" · "+row.mergeState).foregroundStyle(dim)
+                            Text(row.lossSummary).font(.callout)
+                            Text(row.removalEffect).font(.callout)
+                            if !row.ready {
+                                Text(row.reason ?? "合入情况不确定").foregroundStyle(amber)
+                                if !row.impact.examples.isEmpty {
+                                    Text(row.impact.examples.joined(separator:"、")).font(.caption).textSelection(.enabled)
+                                }
+                                Toggle("已了解上述风险，仍移除此工作树",isOn:Binding(get:{
+                                    approved.contains(row.path)
+                                },set:{value in
+                                    if value {approved.insert(row.path)} else {approved.remove(row.path)}
+                                })).toggleStyle(.checkbox).foregroundStyle(amber)
+                            }
                             Divider()
                         }
                     }
                 }.frame(maxWidth:.infinity,alignment:.leading)
-            }.frame(maxHeight:190)
-            Text("\(appTitle) 会复核 MR、PR 或 Git 合并提交，以及当前文件状态。通过检查后，Git 会直接移除工作树、其中的依赖及构建缓存，并删除对应的本地分支。操作不经过废纸篓。")
+            }.frame(maxHeight:315)
+            Text(auto ? "仅自动处理已核实合入且无改动的空闲工作树，随后尝试安全删除本地分支。操作不经过废纸篓。" : "Git 会直接移除整个目录，不经过废纸篓。未提交的改动、未跟踪及忽略的文件会丢失，保留分支也无法恢复这些内容。").foregroundStyle(amber)
                 .fixedSize(horizontal:false,vertical:true)
             HStack {
                 Spacer()
@@ -275,8 +286,9 @@ struct WorktreeView:View {
                 Button(auto ? "开启并执行":"确认移除",role:.destructive) {
                     confirmAuto=false
                     confirmBatch=false
-                    if auto {trees.setAutomatic(true,model:model)} else {trees.cleanSelected(model)}
+                    if auto {trees.setAutomatic(true,model:model)} else {detail=nil;trees.cleanSelected(model,approved:approved);approved=[]}
                 }.buttonStyle(.borderedProminent).tint(.red)
+                    .disabled(!auto && (trees.chosen.isEmpty || trees.chosen.contains{!$0.ready && !approved.contains($0.path)}))
             }
         }.padding(24).frame(width:525)
     }
