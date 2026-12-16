@@ -84,12 +84,20 @@ struct SessionFileView:View {
                     }
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
             } else {
-                HStack {
+                HStack(spacing:12) {
+                    if stage==0 {
+                        let selectable=rows.filter{$0.lock==nil}
+                        Toggle("全选",sources:selectable.map(selection),isOn:\.self)
+                            .toggleStyle(.checkbox).font(.body)
+                            .accessibilityLabel("全选当前筛选结果")
+                            .help("选择或取消当前筛选中的可选文件，保留其他选择")
+                            .disabled(selectable.isEmpty || blocked != nil || model.cleaning)
+                    }
                     Text("文件名与相对路径")
                     Spacer()
                     Text("修改日期").frame(width:96,alignment:.trailing)
                     Text("目录占用 ↓").frame(width:103,alignment:.trailing)
-                }.font(.caption).foregroundStyle(dim).padding(.leading,49).padding(.trailing,55).padding(.vertical,7)
+                }.font(.caption).foregroundStyle(dim).padding(.leading,stage==0 ? 18:49).padding(.trailing,55).padding(.vertical,7)
                 ScrollView {
                     LazyVStack(spacing:0) {
                         ForEach(rows) {file in
@@ -123,15 +131,19 @@ struct SessionFileView:View {
             Button("知道了"){error=nil}
         } message:{Text(error ?? "")}
     }
+    private func selection(_ file:WorkFile) -> Binding<Bool> {
+        Binding(get:{selected.contains(file.id)},set:{value in
+            guard !model.cleaning,stage != 2,file.lock==nil,blocked==nil else {return}
+            if value {selected.insert(file.id)} else {selected.remove(file.id)}
+            if selected.isEmpty {stage=0}
+        })
+    }
     private func fileRow(_ file:WorkFile) -> some View {
         HStack(spacing:12) {
             if let reason=file.lock ?? blocked {
                 Image(systemName:"lock.fill").frame(width:18).foregroundStyle(dim).help(reason)
             } else {
-                Toggle("",isOn:Binding(get:{selected.contains(file.id)},set:{value in
-                    if value {selected.insert(file.id)} else {selected.remove(file.id)}
-                    if selected.isEmpty {stage=0}
-                })).toggleStyle(.checkbox).labelsHidden().accessibilityLabel("选择 "+file.name)
+                Toggle("",isOn:selection(file)).toggleStyle(.checkbox).labelsHidden().accessibilityLabel("选择 "+file.name)
                     .help(file.relative).disabled(model.cleaning || stage==2)
             }
             VStack(alignment:.leading,spacing:4) {
