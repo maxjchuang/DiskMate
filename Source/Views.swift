@@ -12,6 +12,7 @@ struct Dashboard:View {
     @State private var openEvents=false
     @StateObject private var sessions=Sessions()
     @State private var page=CommandLine.arguments.contains("--trends") ? 4 : CommandLine.arguments.contains("--sessions") ? 3 : (CommandLine.arguments.contains("--worktrees") ? 2 : (CommandLine.arguments.contains("--explore") ? 1:0))
+    @State private var area:QuickArea?
     @State private var expanded=false
     @State private var confirm=false
     @State private var history=false
@@ -28,9 +29,24 @@ struct Dashboard:View {
             } else if page==1 {
                 LargeView(model:model,browser:browser)
                     .onAppear { if !browser.running && browser.items.isEmpty { browser.openLastScan() } }
+            } else if let active=area {
+                HStack {
+                    Button {area=nil} label:{Label("返回快速清理",systemImage:"chevron.left")}
+                        .disabled(model.cleaning)
+                    Text(active.rawValue).font(.headline)
+                    Spacer()
+                    Text(active.impact).font(.callout).foregroundStyle(dim)
+                }.padding(.horizontal,20).padding(.vertical,10)
+                Divider()
+                if active == .workspace {
+                    SessionView(sessions:sessions,model:model,quick:true)
+                } else {
+                    WorktreeView(model:model,trees:trees,quick:active).id(active.rawValue)
+                }
             } else {
             ScrollView {
                 VStack(spacing:16) {
+                    QuickMaintenance(trees:trees,sessions:sessions,model:model,area:$area)
                     HStack(alignment:.top,spacing:16) {
                         group("可安全清理",icon:"checkmark.shield.fill",tint:teal,rows:model.safe)
                         group("按需确认",icon:"hand.raised.fill",tint:amber,rows:model.large)
@@ -82,7 +98,7 @@ struct Dashboard:View {
             openEvents=notice.object as? String=="alerts"
             page=4
         }
-        .onChange(of:page){_,value in if value != 4 {openEvents=false}}
+        .onChange(of:page){_,value in if value != 4 {openEvents=false}; if value != 0 {area=nil}}
         .sheet(isPresented:$confirm) { confirmation }
         .sheet(isPresented:$history) { timeline }
         .sheet(item:$model.report) { r in result(r) }
@@ -107,11 +123,15 @@ struct Dashboard:View {
                     Text(amount(disk.free)+" 可用").fontWeight(.medium).foregroundStyle(disk.free<25*GB ? amber:teal)
                 }
                 Button {history=true} label:{Label("体检记录",systemImage:"clock.arrow.circlepath")}
-                if page==0 {
-                    Button {model.scan()} label:{Label("重新体检",systemImage:"arrow.clockwise")}.disabled(model.scanning || model.cleaning)
+                if page==0 && area==nil {
+                    Button {
+                        model.scan()
+                        if sessions.selected.isEmpty && sessions.unlocked.isEmpty {sessions.scan()}
+                        if trees.idleSelected.isEmpty && !trees.knownRegistries.isEmpty {trees.scanIdle(model,quick:true)}
+                    } label:{Label("重新体检",systemImage:"arrow.clockwise")}.disabled(model.scanning || model.cleaning)
                 }
             }
-            if page < 3 {
+            if page < 3 && !(page==0 && area != nil) {
             if let d=model.disk {
                 let ratio=Double(d.free)/Double(d.total)
                 HStack(alignment:.firstTextBaseline,spacing:9) {
@@ -284,5 +304,92 @@ struct Dashboard:View {
                 Button("完成"){history=false}.keyboardShortcut(.defaultAction)
             }
         }.padding(24).frame(width:470)
+    }
+}
+
+enum QuickArea:String,CaseIterable {
+    case dependencies="闲置工作树依赖"
+    case merged="已合入工作树"
+    case workspace="Codex 工作区"
+    var icon:String {
+        switch self {
+        case .dependencies:return "shippingbox"
+        case .merged:return "arrow.triangle.branch"
+        case .workspace:return "folder.badge.gearshape"
+        }
+    }
+    var impact:String {
+        switch self {
+        case .dependencies:return "仅清依赖，保留源码和分支"
+        case .merged:return "核实合入后移除工作树及本地分支"
+        case .workspace:return "按文件复核，保留对话和成果"
+        }
+    }
+}
+
+struct QuickMaintenance:View {
+    @ObservedObject var trees:Worktrees
+    @ObservedObject var sessions:Sessions
+    @ObservedObject var model:Model
+    @Binding var area:QuickArea?
+
+    private func summary(_ item:QuickArea) -> String {
+        switch item {
+        case .dependencies:
+            if trees.idleScanning {return "检查中 · 已查 \(trees.idleRows.count) 项"}
+            guard trees.idleInspected else {return "检查闲置 ≥ \(trees.idleDays) 天的依赖"}
+            let rows=trees.idleCandidates
+            if rows.isEmpty {return "已查 \(trees.idleRows.count) 项 · 暂无候选"}
+            return "\(rows.count) 项 · "+amount(rows.reduce(Int64(0)){$0+$1.bytes})
+        case .merged:
+            if trees.scanning && !trees.idleScanning {return "核实中 · 已查 \(trees.rows.count) 项"}
+            guard trees.inspected else {return "点击核查 MR / PR 和本地改动"}
+            let rows=trees.candidates
+            if rows.isEmpty {return "已查 \(trees.rows.count) 项 · 暂无候选"}
+            return "\(rows.count) 项 · "+trees.selectedSize(rows)
+        case .workspace:
+            if sessions.busy {return "正在核对会话与占用…"}
+            guard sessions.loaded else {return "检查闲置工作文件"}
+            if sessions.inventory.protectionError != nil || sessions.inventory.rows.isEmpty {return sessions.status}
+            let rows=sessions.inventory.rows.filter{$0.part == .scratch && $0.days>=sessions.days && sessions.reason($0)==nil}
+            let days=max(7,sessions.days)
+            return "≥ \(days) 天 · \(rows.count) 项 · "+amount(rows.reduce(Int64(0)){$0+$1.bytes})
+        }
+    }
+    private func card(_ item:QuickArea) -> some View {
+        let waiting=item != .workspace && (trees.busy && (item == .dependencies) != trees.idleScanning || !trees.measuring.isEmpty && !trees.scanning)
+        return Button {
+            if item == .workspace {sessions.part = .scratch}
+            area=item
+        } label:{
+            VStack(alignment:.leading,spacing:7) {
+                HStack {
+                    Image(systemName:item.icon).foregroundStyle(teal)
+                    Text(item.rawValue).fontWeight(.semibold)
+                    Spacer()
+                    Image(systemName:"chevron.right").font(.caption).foregroundStyle(dim)
+                }
+                Text(waiting ? "等待当前工作树检查完成":summary(item)).foregroundStyle(teal)
+                    .monospacedDigit().lineLimit(1).minimumScaleFactor(0.8)
+                Text(item.impact).font(.callout).foregroundStyle(dim).lineLimit(1).minimumScaleFactor(0.85)
+            }.padding(14).frame(maxWidth:.infinity,alignment:.leading)
+                .background(paper,in:RoundedRectangle(cornerRadius:13)).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityLabel(item.rawValue).accessibilityValue(summary(item))
+            .disabled(model.cleaning || waiting)
+    }
+    var body:some View {
+        VStack(alignment:.leading,spacing:9) {
+            HStack {
+                Text("智能清理").font(.headline)
+                Spacer()
+                Text("候选单独复核 · 不计入一键勾选").font(.caption).foregroundStyle(dim)
+            }
+            HStack(spacing:12) {ForEach(QuickArea.allCases,id:\.self){card($0)}}
+        }.onAppear {
+            if !sessions.loaded && !model.cleaning {sessions.scan()}
+            if !trees.idleInspected && !trees.busy && !trees.knownRegistries.isEmpty && trees.idleSelected.isEmpty {
+                trees.scanIdle(model,quick:true)
+            }
+        }
     }
 }

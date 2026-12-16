@@ -3,6 +3,7 @@ import SwiftUI
 struct SessionView:View {
     @ObservedObject var sessions:Sessions
     @ObservedObject var model:Model
+    var quick=false
     @State private var search=""
     @State private var scope=0
     @State private var onlyFree=false
@@ -63,7 +64,8 @@ struct SessionView:View {
             VStack(spacing:12) {
                 HStack(spacing:10) {
                     metric(.scratch)
-                    metric(.conversation)
+                    if !quick {metric(.conversation)}
+                    else {Text("仅处理 work，保留会话与 outputs").foregroundStyle(teal).font(.callout)}
                     Button("占用明细"){breakdown=true}
                     Button {sessions.scan()} label:{Image(systemName:"arrow.clockwise")}.help("重新分析")
                 }
@@ -137,9 +139,12 @@ struct SessionView:View {
                     .disabled(sessions.chosen.isEmpty || sessions.busy || model.cleaning)
             }.padding(16).background(paper)
         }
-        .onAppear {if !sessions.loaded {sessions.scan()}}
+        .onAppear {
+            if quick {onlyFree=true}
+            if !sessions.loaded {sessions.scan()}
+        }
         .onChange(of:sessions.loaded) { _,ready in
-            if ready && scratch && sharedCount>0 && CommandLine.arguments.contains("--shared-sessions") {
+            if !quick && ready && scratch && sharedCount>0 && CommandLine.arguments.contains("--shared-sessions") {
                 sharedFilter(true)
             }
         }

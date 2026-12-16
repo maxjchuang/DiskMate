@@ -64,6 +64,9 @@ final class Worktrees: ObservableObject {
     @Published private(set) var rows:[TreeRow]=[]
     @Published private(set) var busy=false
     @Published private(set) var inspected=false
+    @Published private(set) var quickMerged=false
+    @Published private(set) var quickIdle=false
+    var knownRegistries:[String] {preferences.stringArray(forKey:"gitRegistryCache") ?? []}
     @Published private(set) var history:[TreeHistory]
     @Published private(set) var removedPaths=[String]()
     @Published var selected=Set<String>()
@@ -137,10 +140,11 @@ final class Worktrees: ObservableObject {
         if idleScanning {idleStatus="正在停止检查…"} else {status="正在停止检查…"}
     }
 
-    func scan(_ model:Model, automatic:Bool=false) {
+    func scan(_ model:Model, automatic:Bool=false,quick:Bool=false) {
         guard !busy, !model.cleaning, !automatic || enabled else {return}
         let inspector=TreeInspector(host:host,cli:cli)
         let job=GitDiscovery()
+        let localOnly=quick && !automatic && !knownRegistries.isEmpty
         discovery=job
         busy=true
         scanning=true
@@ -149,6 +153,8 @@ final class Worktrees: ObservableObject {
             lastRun=Date()
             preferences.set(lastRun,forKey:"treeLastRun")
         }
+        inspected=false
+        quickMerged=localOnly
         rows=[]
         selected=[]
         status="正在查找本地 Git 登记…"
@@ -160,14 +166,14 @@ final class Worktrees: ObservableObject {
             let usage=Usage()
             let activity=(try? SessionIndex().directoryActivity()) ?? [:]
             do {
-                try job.run(inspector:inspector,cached:cached) { path in
+                try job.run(inspector:inspector,cached:cached,cachedOnly:localOnly) { path in
                     workers.addOperation {
                         guard !job.cancelled else {return}
                         let row=inspector.evaluate(path,usage:usage,activity:activity)
                         DispatchQueue.main.async {
                             guard !job.cancelled else {return}
                             self.rows.append(row)
-                            self.status="扫描本地磁盘 · 已核查 \(self.rows.count) 个"
+                            self.status=(localOnly ? "已登记仓库":"扫描本地磁盘")+" · 已核查 \(self.rows.count) 个"
                         }
                     }
                 }
@@ -183,19 +189,20 @@ final class Worktrees: ObservableObject {
                         return
                     }
                     self.inspected=true
-                    self.preferences.set(job.registries.sorted(),forKey:"gitRegistryCache")
+                    if !localOnly {self.preferences.set(job.registries.sorted(),forKey:"gitRegistryCache")}
                     let gaps=job.skipped>0 ? " · \(job.skipped) 处未读全":""
                     self.coverage="\(job.volumes) 个本地卷 · \(job.registries.count) 个仓库 · \(job.missing) 条失效或不可访问登记"+gaps
                     self.rows.sort{ $0.ready != $1.ready ? $0.ready : $0.path<$1.path }
                     let livePaths=Set(self.rows.map(\.path))
-                    self.sizes=self.sizes.filter{livePaths.contains($0.key) && $0.value.belongs(to:$0.key)}
+                    if !localOnly {self.sizes=self.sizes.filter{livePaths.contains($0.key) && $0.value.belongs(to:$0.key)}}
+                    else {self.coverage="已登记的仓库 · 完整检查可发现新仓库"}
                     let batch=self.candidates
                     self.status="检查 \(self.rows.count) 个 · 可清理 \(batch.count) 个"+gaps
                     if automatic && !batch.isEmpty {
                         self.perform(batch,model:model,inspector:inspector,automatic:true)
                     } else {
                         self.busy=false
-                        if !automatic {
+                        if !automatic && !localOnly {
                             for row in self.rows where self.sizes[row.path].map({$0.partial || Date().timeIntervalSince($0.measured)>86400}) ?? true {
                                 self.measure(row.path)
                             }
@@ -307,15 +314,18 @@ extension Worktrees {
         if enabled {scanIdle(model,automatic:true)}
     }
 
-    func scanIdle(_ model:Model,automatic:Bool=false) {
+    func scanIdle(_ model:Model,automatic:Bool=false,quick:Bool=false) {
         guard !busy,!model.cleaning,measuring.isEmpty,!automatic || idleEnabled else {return}
         let inspector=TreeInspector(host:host,cli:cli)
         let policy=IdlePolicy(days:idleDays,inspector:inspector)
         let job=GitDiscovery()
         let cached=preferences.stringArray(forKey:"gitRegistryCache") ?? []
+        let localOnly=quick && !automatic && !knownRegistries.isEmpty
         discovery=job
         busy=true
         scanning=true
+        idleInspected=false
+        quickIdle=localOnly
         idleScanning=true
         idleRows=[]
         idleSelected=[]
@@ -332,7 +342,7 @@ extension Worktrees {
             do {
                 let sessions=try SessionIndex().directoryActivity()
                 let usage=Usage()
-                try job.run(inspector:inspector,cached:cached) { path in
+                try job.run(inspector:inspector,cached:cached,cachedOnly:localOnly) { path in
                     workers.addOperation {
                         guard !job.cancelled else {return}
                         let row=policy.review(path,usage:usage,sessions:sessions)
@@ -356,11 +366,11 @@ extension Worktrees {
                         return
                     }
                     self.idleInspected=true
-                    self.preferences.set(job.registries.sorted(),forKey:"gitRegistryCache")
+                    if !localOnly {self.preferences.set(job.registries.sorted(),forKey:"gitRegistryCache")}
                     self.idleRows.sort {a,b in a.bytes==b.bytes ? a.path<b.path:a.bytes>b.bytes}
                     let batch=self.idleCandidates
                     let gaps=job.skipped==0 ? "":" · \(job.skipped) 处未读全"
-                    self.idleStatus="已检查 \(self.idleRows.count) 个 · 可清缓存 \(batch.count) 个"+gaps
+                    self.idleStatus=(localOnly ? "已登记仓库 · ":"")+"已检查 \(self.idleRows.count) 个 · 可清缓存 \(batch.count) 个"+gaps
                     if automatic && !batch.isEmpty {
                         self.performIdle(batch,model:model,policy:policy,automatic:true)
                     } else {

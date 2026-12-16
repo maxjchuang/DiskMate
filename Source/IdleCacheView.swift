@@ -4,6 +4,7 @@ struct IdleCacheView:View {
     @ObservedObject var model:Model
     @ObservedObject var trees:Worktrees
     @Binding var showingLog:Bool
+    var quick=false
     @State private var onlyReady=false
     @State private var query=""
     @State private var detail:IdleRow?
@@ -55,7 +56,7 @@ struct IdleCacheView:View {
                 Spacer()
                 Button("清理记录"){showingLog=true}
                 if trees.idleScanning {Button("停止检查"){trees.stopScan()}}
-                else {Button("重新检查"){trees.scanIdle(model)}.disabled(locked)}
+                else {Button(quick ? "完整检查":"重新检查"){trees.scanIdle(model)}.disabled(locked)}
             }.padding(.horizontal,22).padding(.vertical,12)
             HStack(spacing:12) {
                 Label("保留工作树、源码和分支，复用时需重新安装依赖",systemImage:"checkmark.shield")
@@ -77,7 +78,7 @@ struct IdleCacheView:View {
                 VStack(spacing:12) {
                     if trees.busy {ProgressView().controlSize(.small)}
                     else {Image(systemName:"shippingbox").font(.title2)}
-                    Text(trees.busy || !trees.idleInspected ? trees.idleStatus:"没有符合条件的依赖缓存")
+                    Text(trees.busy || !trees.idleInspected ? trees.idleStatus:onlyReady ? "暂无可清缓存，取消候选筛选可查看保留原因":"没有符合条件的依赖缓存")
                 }.foregroundStyle(dim).frame(maxWidth:.infinity,maxHeight:.infinity)
             } else {
                 ScrollView {
@@ -120,7 +121,10 @@ struct IdleCacheView:View {
                     .disabled(locked || trees.idleChosen.isEmpty)
             }.padding(16).background(paper)
         }
-        .onAppear {if !trees.idleInspected && !locked {trees.scanIdle(model)}}
+        .onAppear {
+            if quick {onlyReady=true}
+            if (!trees.idleInspected || (trees.quickIdle && !quick)) && !locked {trees.scanIdle(model,quick:quick)}
+        }
         .sheet(isPresented:$confirmAuto){confirmation(auto:true)}
         .sheet(isPresented:$confirmBatch){confirmation(auto:false)}
     }

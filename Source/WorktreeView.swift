@@ -4,6 +4,7 @@ struct WorktreeView:View {
     @ObservedObject var model:Model
     @ObservedObject var trees:Worktrees
     @State private var idle=CommandLine.arguments.contains("--idle-caches")
+    var quick:QuickArea?=nil
     @State private var setup=false
     @State private var confirmAuto=false
     @State private var confirmBatch=false
@@ -26,6 +27,7 @@ struct WorktreeView:View {
 
     var body:some View {
         VStack(spacing:0) {
+            if quick==nil {
             HStack {
                 Picker("工作树操作",selection:$idle) {
                     Text("已合入工作树").tag(false)
@@ -35,11 +37,17 @@ struct WorktreeView:View {
                 Spacer()
                 Text(idle ? "仅清理可重建缓存":"移除已合入的工作树及本地分支").font(.callout).foregroundStyle(dim)
             }.padding(.horizontal,22).padding(.top,12)
-            if idle {
-                IdleCacheView(model:model,trees:trees,showingLog:$log)
+            }
+            if quick == .dependencies || (quick==nil && idle) {
+                IdleCacheView(model:model,trees:trees,showingLog:$log,quick:quick != nil)
             } else {
                 HStack(spacing:0) {
-                    mergedView.onAppear {if !trees.inspected && !trees.busy {trees.scan(model)}}
+                    mergedView.onAppear {
+                        if quick != nil {onlyReady=true}
+                        if (!trees.inspected || (trees.quickMerged && quick==nil)) && !trees.busy {
+                            trees.scan(model,quick:quick != nil)
+                        }
+                    }
                     if let row=detail {
                         Divider()
                         treeDetails(row).frame(width:325).background(paper)
@@ -65,7 +73,7 @@ struct WorktreeView:View {
                 if trees.scanning {
                     Button("停止检查"){trees.stopScan()}
                 } else {
-                    Button("重新检查"){trees.scan(model)}.disabled(trees.busy || model.cleaning || !trees.measuring.isEmpty)
+                    Button(quick==nil ? "重新检查":"完整检查"){trees.scan(model)}.disabled(trees.busy || model.cleaning || !trees.measuring.isEmpty)
                 }
             }.padding(.horizontal,22).padding(.vertical,14)
             Divider()
@@ -101,7 +109,7 @@ struct WorktreeView:View {
                 VStack(spacing:12) {
                     if trees.busy {ProgressView().controlSize(.small)}
                     else {Image(systemName:"arrow.triangle.branch").font(.title).foregroundStyle(teal)}
-                    Text(trees.busy || !trees.inspected ? trees.status:"没有符合条件的工作树")
+                    Text(trees.busy || !trees.inspected ? trees.status:onlyReady ? "暂无可移除的工作树，取消「仅可清理」查看保留原因":"没有符合条件的工作树")
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
             } else {
                 ScrollView {
