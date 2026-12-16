@@ -21,6 +21,8 @@ struct SessionView:View {
         } else {sessions.days=priorDays}
     }
     @State private var focusedID:String?
+    @State private var fileTarget:SessionItem?
+    @State private var fileReport:Report?
     @State private var challenge:SessionItem?
     @State private var review=false
     @State private var breakdown=false
@@ -86,7 +88,7 @@ struct SessionView:View {
                     TextField("搜索标题、关联会话、路径或 ID",text:$search).textFieldStyle(.roundedBorder).frame(maxWidth:230)
                 }
                 HStack {
-                    Text(scratch ? "只将 work 移入废纸篓，保留对话和 outputs 成品。" : "会话记录将通过 Codex 永久删除。含子会话的记录已锁定。")
+                    Text(scratch ? "点右侧「按文件选择」可单独处理文件。左侧锁头用于整个 work 目录。" : "会话记录将通过 Codex 永久删除。含子会话的记录已锁定。")
                         .foregroundStyle(scratch ? dim:amber)
                     Spacer()
                     Text("\(rows.count) 项 · "+amount(rows.reduce(0){$0+$1.bytes})).foregroundStyle(dim)
@@ -114,7 +116,7 @@ struct SessionView:View {
                             }
                         }.background(paper).id(sessions.part.rawValue+String(sessions.days)+search)
                         Divider()
-                        SessionInspector(root:focus,sessions:sessions,onUnlock:{challenge=$0})
+                        SessionInspector(root:focus,sessions:sessions,onFiles:{fileTarget=$0},onUnlock:{challenge=$0})
                             .id(focus.id).frame(width:min(525,max(357,box.size.width*0.42)))
                             .disabled(sessions.busy || model.cleaning)
                     }
@@ -130,7 +132,7 @@ struct SessionView:View {
                 Spacer()
                 if !sessions.unlocked.isEmpty { Button("全部上锁"){sessions.reset()} }
                 Text("已选 \(sessions.chosen.count) 项 · "+amount(sessions.bytes)).monospacedDigit()
-                Button(scratch ? "复核移入废纸篓…":"复核永久删除…"){review=true}
+                Button(scratch ? "复核整目录清理…":"复核永久删除…"){review=true}
                     .buttonStyle(.borderedProminent).tint(scratch ? teal:Color.red).controlSize(.large)
                     .disabled(sessions.chosen.isEmpty || sessions.busy || model.cleaning)
             }.padding(16).background(paper)
@@ -146,6 +148,16 @@ struct SessionView:View {
         }
         .onChange(of:sessions.part) {_,_ in focusedID=nil}
         .onChange(of:sessions.days) {_,_ in focusedID=nil}
+        .sheet(item:$fileTarget,onDismiss:{
+            if let report=fileReport {
+                fileReport=nil
+                sessions.scan()
+                model.tick()
+                model.report=report
+            }
+        }) {item in
+            SessionFileView(item:item,sessions:sessions,model:model,result:$fileReport)
+        }
         .sheet(item:$challenge) {item in unlockSheet(item)}
         .sheet(isPresented:$review) {reviewSheet}
         .sheet(isPresented:$breakdown) {storageSheet}

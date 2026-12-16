@@ -231,3 +231,12 @@ int scanLarge(const char *root, const char *excluded, int inspect, int64_t minim
 int privateEntryName(const char *name) { return project(name,5); }
 
 int scanStopped(ScanToken *token) { return atomic_load(&token->cancelled); }
+
+// A negative value means the file system cannot report the private allocation.
+int64_t privateFileBytes(const char *path) {
+    struct attrlist fields={.bitmapcount=ATTR_BIT_MAP_COUNT,.forkattr=ATTR_CMNEXT_PRIVATESIZE};
+    struct __attribute__((packed,aligned(4))) {uint32_t length; int64_t bytes;} result={0};
+    if (getattrlist(path,&fields,&result,sizeof(result),FSOPT_ATTR_CMN_EXTENDED|FSOPT_NOFOLLOW)
+        || result.length!=sizeof(result)) return -1;
+    return result.bytes;
+}

@@ -73,6 +73,7 @@ struct SessionEffects:View {
 struct SessionInspector:View {
     let root:SessionItem
     @ObservedObject var sessions:Sessions
+    let onFiles:(SessionItem)->Void
     let onUnlock: (SessionItem)->Void
     @State private var trail=[String]()
     @State private var copied:String?
@@ -113,6 +114,10 @@ struct SessionInspector:View {
                     Text("关联会话 "+String(main.count+peers.count)).tag(true)
                 }.labelsHidden().pickerStyle(.segmented).frame(maxWidth:248)
                 Spacer()
+                if item.part == .scratch {
+                    Button("按文件选择"){onFiles(item)}.buttonStyle(.borderedProminent).tint(teal)
+                        .fixedSize().help("浏览 work 中的文件，只移动所选文件")
+                }
                 Button {NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath:item.path)])} label:{
                     Image(systemName:"folder")
                 }.help("在访达中显示")
@@ -189,7 +194,7 @@ struct SessionInspector:View {
                             if !sessions.selected.insert(root.id).inserted {sessions.selected.remove(root.id)}
                         }.buttonStyle(.borderedProminent).tint(teal)
                     } else {
-                        Button("临时解锁此项"){onUnlock(root)}.buttonStyle(.borderedProminent).tint(amber)
+                        Button(root.part == .scratch ? "解锁整个 work 目录":"临时解锁此项"){onUnlock(root)}.buttonStyle(.borderedProminent).tint(amber)
                     }
                 }.padding(13).disabled(sessions.busy)
             }

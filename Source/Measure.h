@@ -35,3 +35,4 @@ typedef struct {
 extern "C"
 #endif
 CheckoutSize checkoutSize(const char *path, char *name, int capacity);
+int64_t privateFileBytes(const char *path);
