@@ -285,6 +285,36 @@ with tempfile.TemporaryDirectory(prefix=".diskmate-test-",dir=Path.home()) as tm
         cid=candidate["id"]
         tool("plan",{"ids":[cid],"target":1},True)
         key=tool("plan",{"ids":[cid]})["plan"]
+        # An embedded repository affects manual review, never agent eligibility.
+        repo=case/"work"/"example"
+        repo.mkdir()
+        def git(*args):
+            subprocess.run(["/usr/bin/git","-c","user.name=Example","-c","user.email=test@example.invalid",
+                            "-c","core.hooksPath=/dev/null","-c","commit.gpgsign=false","-C",repo,*args],
+                           check=True,capture_output=True,env={**os.environ,"GIT_CONFIG_GLOBAL":"/dev/null"})
+        git("init","-b","main")
+        (repo/"file").write_text("sample")
+        git("add","file")
+        git("commit","-m","test")
+        git("update-ref","refs/remotes/origin/main","HEAD")
+        git("symbolic-ref","refs/remotes/origin/HEAD","refs/remotes/origin/main")
+        def archived_repo():
+            for path in (case/"work").rglob("*"):
+                os.utime(path,(past,past))
+            os.utime(case/"work",(past,past))
+            info=tool("sessions",{"id":cid})["items"][0]
+            assert info["manualReviewOnly"] and not info["eligible"] and not info.get("lock"),info
+            return info
+        assert not archived_repo()["repositoryRisk"]
+        (repo/"file").write_text("new work")
+        assert archived_repo()["repositoryRisk"]
+        git("commit","-am","extra")
+        assert archived_repo()["repositoryRisk"]
+        tool("plan",{"ids":[cid]},True)
+        files=tool("sessions",{"id":cid,"files":True})
+        assert all(not row["relative"].startswith("example/") for row in files["items"])
+        assert (repo/"file").read_text()=="new work"
+        print("OK merged, dirty and unmerged embedded repositories, manual-only review and file scope")
         with sqlite3.connect(home/".codex/goals_1.sqlite") as db:
             db.execute("UPDATE thread_goals SET status='active'")
         tool("execute",{"plan":key,"confirm":True},True)

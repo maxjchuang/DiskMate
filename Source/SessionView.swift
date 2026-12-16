@@ -25,6 +25,7 @@ struct SessionView:View {
     @State private var fileTarget:SessionItem?
     @State private var fileReport:Report?
     @State private var review=false
+    @State private var acceptRisk=false
     @State private var breakdown=false
 
     var filtered:[SessionItem] {
@@ -133,7 +134,7 @@ struct SessionView:View {
                 Spacer()
                 if !sessions.selected.isEmpty { Button("清空选择"){sessions.reset()} }
                 Text("已选 \(sessions.chosen.count) 项 · "+amount(sessions.bytes)).monospacedDigit()
-                Button(scratch ? "复核整目录清理…":"复核永久删除…"){review=true}
+                Button(scratch ? "复核整目录清理…":"复核永久删除…"){acceptRisk=false;review=true}
                     .buttonStyle(.borderedProminent).tint(scratch ? teal:Color.red).controlSize(.large)
                     .disabled(sessions.chosen.isEmpty || sessions.busy || model.cleaning)
             }.padding(16).background(paper)
@@ -216,14 +217,18 @@ struct SessionView:View {
                     }
                 }.frame(maxWidth:.infinity,alignment:.leading)
             }.frame(maxHeight:330)
+            if sessions.chosen.contains(where:{$0.repositoryRisk}) {
+                Toggle("我确认移走上述仓库，了解未合入提交和本地文件可能丢失",isOn:$acceptRisk)
+                    .toggleStyle(.checkbox).foregroundStyle(amber)
+            }
             HStack {
                 Text("\(sessions.chosen.count) 项 · "+amount(sessions.bytes))
                 Spacer()
                 Button("取消"){review=false}.keyboardShortcut(.cancelAction)
                 Button(scratch ? "移入废纸篓":"确认永久删除",role:.destructive){
                     review=false
-                    sessions.clean(model)
-                }.buttonStyle(.borderedProminent).tint(.red).disabled(model.cleaning || sessions.busy || sessions.chosen.isEmpty)
+                    sessions.clean(model,acceptRepositoryRisk:acceptRisk)
+                }.buttonStyle(.borderedProminent).tint(.red).disabled(model.cleaning || sessions.busy || sessions.chosen.isEmpty || (sessions.chosen.contains(where:{$0.repositoryRisk}) && !acceptRisk))
             }
         }.frame(width:530).padding(24)
     }

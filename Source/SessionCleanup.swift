@@ -93,7 +93,8 @@ final class SessionServer {
     }
 }
 
-func cleanSession(_ row:SessionItem,days:Int,index:SessionIndex,server:SessionServer?) throws -> String {
+func cleanSession(_ row:SessionItem,days:Int,index:SessionIndex,server:SessionServer?,acceptRepositoryRisk:Bool=false) throws -> String {
+    guard !row.repositoryRisk || acceptRepositoryRisk else {throw Problem("需人工确认仓库风险")}
     guard row.days>=max(7,days),row.lock==nil else {throw Problem("未达到闲置时间或受保护")}
     if row.part == .conversation {
         guard row.children==0,let server else {throw Problem("无法安全删除会话")}
@@ -169,7 +170,7 @@ final class Sessions:ObservableObject {
             }
         }
     }
-    func clean(_ model:Model) {
+    func clean(_ model:Model,acceptRepositoryRisk:Bool=false) {
         let batch=chosen
         guard !batch.isEmpty,!busy,!model.cleaning else {return}
         let threshold=days
@@ -191,7 +192,7 @@ final class Sessions:ObservableObject {
                     DispatchQueue.main.async {self.status="正在复核与处理 \(i+1) / \(batch.count)"}
                     let label=String(row.title.prefix(34))+" · "
                     do {
-                        notes.append(label+(try cleanSession(row,days:threshold,index:self.index,server:server)))
+                        notes.append(label+(try cleanSession(row,days:threshold,index:self.index,server:server,acceptRepositoryRisk:acceptRepositoryRisk)))
                         removed.append(row.path)
                     } catch {notes.append(label+error.localizedDescription)}
                 }

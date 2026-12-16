@@ -31,7 +31,14 @@ struct SessionEffects:View {
                 Label(blocked,systemImage:"info.circle").foregroundStyle(amber).fontWeight(.medium)
             }
             if scratch {
-                if let warning=item.caution {
+                if !item.repositories.isEmpty {
+                    Label(item.caution ?? "含 Git 仓库",systemImage:"exclamationmark.triangle").foregroundStyle(amber)
+                    ForEach(item.repositories,id:\.relative) { repo in
+                        Text(repo.relative).fontWeight(.semibold).textSelection(.enabled)
+                        Text(repo.summary).font(.callout).fixedSize(horizontal:false,vertical:true)
+                    }
+                    Text("整目录处理会同时移走仓库、本地分支和未提交内容。仅按本地 Git 记录判断，未联网同步。按文件选择会跳过仓库。").font(.callout).foregroundStyle(amber)
+                } else if let warning=item.caution {
                     Label(warning,systemImage:"exclamationmark.triangle").foregroundStyle(amber)
                     Text("会话已归档，目标仍未完成。请确认不再需要这些中间文件，或仅选择部分文件。").font(.callout)
                 }

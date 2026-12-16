@@ -49,6 +49,7 @@ struct WorkFilePolicy {
         let protected:Set<Substring>=[".git",".svn",".hg",".ssh",".env",".gnupg",".codex",".aws",".kube","id_rsa","id_ed25519",".npmrc",".netrc"]
         guard !parts.contains(where:{protected.contains($0) || $0.hasPrefix(".env.") || $0.hasSuffix(".app") ||
             $0.hasSuffix(".keychain-db") || $0.hasSuffix(".key") || $0.hasSuffix(".pem")}) else {return "受保护的文件"}
+        if item.repositories.contains(where:{$0.relative=="work" || covers(item.path+"/"+$0.relative,path)}) {return "请单独复核仓库"}
         if let reason=item.lock {return reason}
         if item.days<7 || Date().timeIntervalSince1970-Double(st.st_mtimespec.tv_sec)<604800 {return "最近 7 天有活动"}
         let target=Target(name:"工作文件",hint:"",path:path,action:.manual,icon:"doc",owner:"",slow:false)
@@ -68,6 +69,9 @@ struct WorkFilePolicy {
                 walker.skipDescendants()
                 results.incomplete=true
                 continue
+            }
+            if item.repositories.contains(where:{$0.relative=="work" || item.path+"/"+$0.relative==path}) {
+                walker.skipDescendants();results.skipped+=1;continue
             }
             if st.st_mode & S_IFMT==S_IFDIR {
                 if [".git",".hg",".svn",".ssh",".codex",".gnupg"].contains(url.lastPathComponent.lowercased()) {

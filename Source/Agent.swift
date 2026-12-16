@@ -197,6 +197,11 @@ enum Agent {
             var info:JSONObject=["id":agentID("session",row.id),"kind":row.part.rawValue,"bytes":row.bytes,
                 "idleDays":row.days,"archived":row.archived,"eligible":false,"relations":graph.relationLabel(row),
                 "sharedCount":graph.sharedIDs(row).count,"lastActivity":agentDate(row.date)]
+            if !row.repositories.isEmpty {
+                info["manualReviewOnly"]=true
+                info["repositoryRisk"]=row.repositoryRisk
+                info["repositories"]=row.repositories.map{["path":$0.relative,"summary":$0.summary]}
+            }
             if row.needsDecision && inventory.protectionError==nil {
                 info["eligible"]=true
                 info["warning"]=row.caution

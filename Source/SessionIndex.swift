@@ -74,8 +74,13 @@ struct SessionItem:Identifiable,Equatable {
     let modified:Int64
     let lock:String?
     var blockedGoalStamp:Int64?=nil
-    var needsDecision:Bool {part == .scratch && blockedGoalStamp != nil && lock==nil}
-    var caution:String? {needsDecision ? "目标受阻 · 续做可能需要重建工作文件":nil}
+    var repositories=[ScratchRepository]()
+    var repositoryRisk:Bool {repositories.contains{!$0.verified}}
+    var needsDecision:Bool {repositories.isEmpty && part == .scratch && blockedGoalStamp != nil && lock==nil}
+    var caution:String? {
+        if !repositories.isEmpty {return repositoryRisk ? "含仓库 · 需确认本地数据风险":"仓库无改动 · 本地已核实合入"}
+        return needsDecision ? "目标受阻 · 续做可能需要重建工作文件":nil
+    }
     var id:String {part == .scratch ? path:ids[0]}
     var short:String {path.hasPrefix(home+"/") ? "~"+path.dropFirst(home.count):path}
     var days:Int {max(0,Int(Date().timeIntervalSince1970-Double(last))/86400)}
@@ -279,15 +284,20 @@ struct SessionIndex {
             let last=max((stamp ?? 0)/1000,group.map{$0.last}.max() ?? 0,Int64(file.st_mtimespec.tv_sec),measured.latestWrite)
             var reason=inventory.protectionError
             if measured.incomplete != 0 || badWorkspaces.contains(project) {reason="目录或会话信息不完整"}
-            else if measured.protectedTree != 0 || metadata(project+"/.git") != nil {reason="包含代码仓库或受保护配置"}
+            else if metadata(project+"/.git") != nil {reason="工作目录属于上层仓库"}
             else if usage.contains(project) || ids.contains(where:{active.contains($0)}) {reason="目录在用或会话有关联任务"}
             else if ids.contains(where:{goals.contains($0)}) {
                 if stamp==nil || !group.allSatisfy({$0.archived}) {reason="关联目标尚未结束，需单独归档且无共享会话"}
                 else if Date().timeIntervalSince1970-Double(last)<30*86400 {reason="目标受阻，闲置不足 30 天"}
             }
+            var repositories=[ScratchRepository]()
+            if measured.protectedTree != 0 && reason==nil {
+                do {repositories=try ScratchRepository.scan(work)}
+                catch {reason=error.localizedDescription}
+            }
             inventory.rows.append(SessionItem(part:.scratch,ids:ids,title:(project as NSString).lastPathComponent,
                 path:work,cwd:project,bytes:measured.bytes,last:last,archived:group.allSatisfy{$0.archived},
-                children:0,inode:file.st_ino,modified:millis(file),lock:reason,blockedGoalStamp:stamp))
+                children:0,inode:file.st_ino,modified:millis(file),lock:reason,blockedGoalStamp:stamp,repositories:repositories))
         }
         if only==nil {
             inventory.history=physical(root.path+"/thread_history_1.sqlite")
@@ -428,6 +438,85 @@ struct SessionRisk {
             level="中风险 · 谨慎";reason="最近一次会话活动距今 \(days) 天，可能仍需续做。"
         } else {
             level="长期闲置 · 复核";reason="最近一次会话活动距今 \(days) 天。仅考虑可重建的中间文件，保留成品和原始输入。"
+        }
+    }
+}
+
+// Evidence for manual Trash review only. A local tracking ref does not
+// establish the current server state or authorize automatic cleanup.
+struct ScratchRepository:Equatable {
+    let relative:String
+    var branch="未知"
+    var head=""
+    var target:String?
+    var changes:Int?
+    var unmerged:Int?
+    var stashes:Int?
+    var linked=false
+    var extraConfig=false
+    var verified:Bool {
+        !linked && !extraConfig && changes==0 && unmerged==0 && stashes==0 && target != nil
+    }
+    var summary:String {
+        var parts=[branch]
+        if !head.isEmpty {parts.append(String(head.prefix(9)))}
+        if let target,let n=unmerged {
+            parts.append(n==0 ? "提交已包含在本地记录的 "+target:"有 \(n) 个提交未核实合入 "+target)
+        } else {parts.append("合入状态未知")}
+        if let n=changes {parts.append(n==0 ? "无工作区改动":"\(n) 项改动或额外文件（含忽略项）")}
+        else {parts.append("本地改动未核实")}
+        if let n=stashes,n>0 {parts.append("\(n) 个暂存栈记录")}
+        if linked {parts.append("可能存在关联工作树，移走后 Git 登记可能失效")}
+        if extraConfig {parts.append("含项目配置")}
+        return parts.joined(separator:" · ")
+    }
+
+    static func inspect(_ path:String,base:String) -> ScratchRepository {
+        var r=ScratchRepository(relative:path==base ? "work":String(path.dropFirst(base.count+1)))
+        let git=TreeInspector(host:"",cli:nil)
+        let marker=path+"/.git"
+        guard let st=metadata(marker),st.st_mode & S_IFMT==S_IFDIR,git.validDirectory(path),
+              git.validDirectory(marker) else {r.linked=true;return r}
+        r.linked=metadata(marker+"/worktrees") != nil || metadata(marker+"/modules") != nil
+        guard (try? git.git(path,["rev-parse","--show-toplevel"]))==path,
+              (try? git.git(path,["rev-parse","--absolute-git-dir"]))==marker else {return r}
+        do {
+            r.head=try git.git(path,["rev-parse","--verify","HEAD"])
+            let branch=try git.git(path,["branch","--show-current"])
+            r.branch=branch.isEmpty ? "游离 HEAD":branch
+            let status=try git.git(path,["status","--porcelain=v1","--no-renames","--ignored","-uall","-z"])
+            r.changes=status.split(separator:"\0").count
+            if try git.git(path,["ls-files","-v","-z"]).split(separator:"\0").contains(where:{!$0.hasPrefix("H ")}) {r.changes=nil}
+            r.stashes=try git.git(path,["stash","list","--format=%H"]).split(separator:"\n").count
+            let target=try git.git(path,["symbolic-ref","--quiet","refs/remotes/origin/HEAD"])
+            guard target.hasPrefix("refs/remotes/origin/"),target != "refs/remotes/origin/HEAD" else {return r}
+            r.target=String(target.dropFirst("refs/remotes/".count))
+            r.unmerged=Int(try git.git(path,["rev-list","--count","HEAD","--branches","--tags","--not",target]))
+        } catch {return r}
+        return r
+    }
+
+    static func scan(_ work:String) throws -> [ScratchRepository] {
+        var failed=false,roots=Set<String>(),configs=[String]()
+        guard let walker=fm.enumerator(at:URL(fileURLWithPath:work),includingPropertiesForKeys:nil,
+              errorHandler:{_,_ in failed=true;return false}) else {throw Problem("目录不可读")}
+        while let url=walker.nextObject() as? URL {
+            let name=url.lastPathComponent.lowercased()
+            if name==".git" {
+                roots.insert(url.deletingLastPathComponent().path)
+                walker.skipDescendants()
+            } else if name==".codex" {
+                configs.append(url.path)
+            } else if [".env",".ssh",".gnupg",".hg",".svn",".jj"].contains(name) {
+                throw Problem("含独立受保护配置或其他版本库")
+            }
+        }
+        guard !failed,!roots.isEmpty else {throw Problem("存在受保护配置或目录未读全")}
+        guard configs.allSatisfy({p in roots.contains(where:{covers($0,p)})}) else {throw Problem("含独立 Codex 配置")}
+        return roots.sorted().map{path in
+            var info=inspect(path,base:work)
+            info.extraConfig=configs.contains{covers(path,$0)}
+            return info
         }
     }
 }
